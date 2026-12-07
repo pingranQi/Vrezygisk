@@ -31,7 +31,7 @@ The Zygisk Next developers are famous and trusted in the Android community, howe
 | Dependency | Description |
 |---|---|
 | `PLTI` | Simple PLT Hook for Android (pinned to upstream commit `ba339e98`) |
-| `CSOLoader` | SOTA Linux custom linker (pinned to upstream commit `0d29278c`) |
+| `CSOLoader` | SOTA Linux custom linker (pinned to upstream commit `89c1e9b3`) |
 
 ## Installation
 
