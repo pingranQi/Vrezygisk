@@ -1,7 +1,7 @@
 # Treat Wheel feature port
 
 Upstream: https://github.com/PerformanC/Treat-Wheel-Zygisk  
-Imported revision: `bed0c0a973503b1aef5f9324ec13dceabc0a8262`  
+Imported revision: `34267f63ed5b141e363f0c71b862a428494d5b01` (plus `3088ae139c3bc72d364f6af86d66646bdcf7e20c`)  
 License: AGPL-3.0. The upstream LICENSE and NOTICE are retained in this directory.
 
 ## Integration
@@ -20,7 +20,7 @@ instead of the upstream munmap interception/self-unmap sequence. The plugin is o
 
 - GSI environment marker cleanup.
 - Zygote mount-entry buffer leak mitigation.
-- ReVanced mount cleanup based on each module's `tw_config`.
+- ReVanced/Morphe mount cleanup based on each module's `tw_config`.
 - Custom font warm-up through Android Typeface JNI.
 - Denylist logic inversion through ReZygisk mount-namespace snapshots.
 - libc atexit registration cleanup before module unload.
@@ -41,11 +41,11 @@ file is created on first boot and preserved across module updates. Set a
 `disable_...` value to `true` to disable that feature; set `ignoring=true`
 to make the plugin skip processing.
 
-The ReVanced companion scans active module directories for `tw_config` files
+The companion scans active module directories for ReVanced/Morphe `tw_config` files
 with:
 
 ```properties
-module_type=revanced
+module_type=revanced (or morphe)
 allow_umount=true
 ```
 
