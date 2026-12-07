@@ -529,16 +529,6 @@ int do_atexit_hiding(struct api_table *api_table, JNIEnv *tw_env) {
 
   LOGD("AH: Found atexit array at %p with size %zu and capacity %zu", (void *)atexit_array->array_, atexit_array->size_, atexit_array->capacity_);
 
-  /* INFO: We find the block that has tons of libart.so entries one after the
-             another. ReZygisk initializes modules AFTER ART initialization, so
-             Zygisk module atexit entries can only be AFTER it.
-
-           To optimize the code, we first walk backwards to find the block, and then
-             walk normally from them on, since otherwise we'd need to check ~800 entries
-             when libart.so is always in the tail/end.
-  */
-  size_t libart_block_i = 0;
-  size_t libart_block_candidate_entries = 0;
   /* Locate ART's contiguous atexit block; Zygisk handlers are appended after ART. */
   size_t libart_block_i = 0;
   size_t libart_block_candidate_entries = 0;
