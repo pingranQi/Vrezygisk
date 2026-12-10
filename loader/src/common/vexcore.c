@@ -49,7 +49,14 @@ uint32_t vexcore_gnu_hash(const char *name) {
 static inline bool sym_defines(const struct vexcore_symbol *sym,
                                const char *dynstr, size_t dynstr_size,
                                const char *name, size_t name_len) {
+  /* Match Bionic's externally-bindable binding/definition rule, and
+   * additionally enforce ELF visibility for malformed/non-canonical dynsym.
+   * STV_PROTECTED remains externally visible; HIDDEN/INTERNAL do not export. */
+  unsigned int binding = (unsigned int)(sym->st_info >> 4);
+  unsigned int visibility = (unsigned int)(sym->st_other & 0x03u);
+  if (binding != STB_GLOBAL && binding != STB_WEAK) return false;
   if (sym->st_shndx == SHN_UNDEF) return false;
+  if (visibility != STV_DEFAULT && visibility != STV_PROTECTED) return false;
   if ((size_t)sym->st_name >= dynstr_size) return false;
 
   size_t remaining = dynstr_size - (size_t)sym->st_name;
