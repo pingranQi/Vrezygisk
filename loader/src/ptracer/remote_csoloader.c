@@ -1003,79 +1003,73 @@ cleanup:
 static bool validate_dynsym_version_indices(int fd,
                                             const struct elf_dyn_info *info) {
   if (info->versym_sz == 0) return true;
-  if (info->versym_sz != info->nsyms * sizeof(uint16_t) ||
-      info->nsyms > SIZE_MAX / info->syment)
+  if (info->nsyms == 0 || info->nsyms > SIZE_MAX / info->syment ||
+      info->versym_sz != info->nsyms * sizeof(uint16_t))
     return false;
 
-  const size_t symtab_size = info->nsyms * info->syment;
-  uint8_t *symtab = (uint8_t *)malloc(symtab_size);
-  uint16_t *versym = (uint16_t *)malloc(info->versym_sz);
-  uint8_t *verneed = NULL, *verdef = NULL;
-  uint8_t *need_indices = (uint8_t *)calloc(0x8000u, 1);
-  uint8_t *def_indices = (uint8_t *)calloc(0x8000u, 1);
-  bool ok = false;
-
-  if (!symtab || !versym || !need_indices || !def_indices ||
-      !read_loop_offset(fd, symtab, symtab_size, info->symtab_off) ||
-      !read_loop_offset(fd, versym, info->versym_sz, info->versym_off))
-    goto cleanup;
-
-  if (info->verneed_count != 0) {
-    if (info->verneed_sz == 0) goto cleanup;
-    verneed = (uint8_t *)malloc(info->verneed_sz);
-    if (!verneed ||
-        !read_loop_offset(fd, verneed, info->verneed_sz, info->verneed_off) ||
-        !vex_elf_collect_verneed_indices(verneed, info->verneed_sz,
-            info->verneed_count, info->strtab, info->strsz,
-            need_indices, 0x8000u))
-      goto cleanup;
-  }
-  if (info->verdef_count != 0) {
-    if (info->verdef_sz == 0) goto cleanup;
-    verdef = (uint8_t *)malloc(info->verdef_sz);
-    if (!verdef ||
-        !read_loop_offset(fd, verdef, info->verdef_sz, info->verdef_off) ||
-        !vex_elf_collect_verdef_indices(verdef, info->verdef_sz,
-            info->verdef_count, info->strtab, info->strsz,
-            def_indices, 0x8000u))
-      goto cleanup;
+  /* Bounded chunking avoids allocating a second full dynsym table. */
+  const size_t chunk_capacity = 2048u;
+  uint8_t *sym_chunk = (uint8_t *)malloc(chunk_capacity * info->syment);
+  uint16_t *versym_chunk =
+      (uint16_t *)malloc(chunk_capacity * sizeof(uint16_t));
+  if (!sym_chunk || !versym_chunk) {
+    free(sym_chunk);
+    free(versym_chunk);
+    return false;
   }
 
-  for (size_t i = 0; i < info->nsyms; ++i) {
-    ElfW(Sym) sym;
-    uint16_t version_index = 0;
-    bool hidden = false;
-    memcpy(&sym, symtab + i * info->syment, sizeof(sym));
-    if (!vex_elf_versym_index(versym, info->versym_sz, info->nsyms, i,
-                              &version_index, &hidden))
-      goto cleanup;
-    (void)hidden;
+  bool ok = true;
+  for (size_t base = 0; base < info->nsyms && ok; base += chunk_capacity) {
+    size_t count = info->nsyms - base;
+    if (count > chunk_capacity) count = chunk_capacity;
+    size_t sym_bytes = count * info->syment;
+    size_t versym_bytes = count * sizeof(uint16_t);
+    off_t sym_off = info->symtab_off + (off_t)(base * info->syment);
+    off_t versym_off = info->versym_off + (off_t)(base * sizeof(uint16_t));
 
-    /* dynsym[0] is the mandatory all-zero null symbol. */
-    if (i == 0) continue;
+    if (!read_loop_offset(fd, sym_chunk, sym_bytes, sym_off) ||
+        !read_loop_offset(fd, versym_chunk, versym_bytes, versym_off)) {
+      ok = false;
+      break;
+    }
 
-    if (sym.st_shndx == SHN_UNDEF) {
-      if (version_index == 0 ||
-          (version_index > 1 && !need_indices[version_index])) {
-        LOGE("Undefined dynsym[%zu] references missing VERNEED index %u",
-             i, (unsigned)version_index);
-        goto cleanup;
+    for (size_t j = 0; j < count; ++j) {
+      size_t symbol_index = base + j;
+      ElfW(Sym) sym;
+      uint16_t version_index = 0;
+      bool hidden = false;
+      memcpy(&sym, sym_chunk + j * info->syment, sizeof(sym));
+      if (!vex_elf_versym_index(versym_chunk, versym_bytes, count, j,
+                                &version_index, &hidden)) {
+        ok = false;
+        break;
       }
-    } else if (version_index > 1 && !def_indices[version_index]) {
-      LOGE("Defined dynsym[%zu] references missing VERDEF index %u",
-           i, (unsigned)version_index);
-      goto cleanup;
+      (void)hidden;
+
+      /* dynsym[0] is the mandatory all-zero null symbol. */
+      if (symbol_index == 0) continue;
+
+      if (sym.st_shndx == SHN_UNDEF) {
+        if (version_index == 0 ||
+            (version_index > 1 &&
+             (!info->verneed_indices || !info->verneed_indices[version_index]))) {
+          LOGE("Undefined dynsym[%zu] references missing VERNEED index %u",
+               symbol_index, (unsigned)version_index);
+          ok = false;
+          break;
+        }
+      } else if (version_index > 1 &&
+                 (!info->verdef_indices || !info->verdef_indices[version_index])) {
+        LOGE("Defined dynsym[%zu] references missing VERDEF index %u",
+             symbol_index, (unsigned)version_index);
+        ok = false;
+        break;
+      }
     }
   }
 
-  ok = true;
-cleanup:
-  free(symtab);
-  free(versym);
-  free(verneed);
-  free(verdef);
-  free(need_indices);
-  free(def_indices);
+  free(sym_chunk);
+  free(versym_chunk);
   return ok;
 }
 
