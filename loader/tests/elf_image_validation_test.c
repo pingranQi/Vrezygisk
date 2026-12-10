@@ -67,6 +67,21 @@ int main(void) {
   /* GNU version metadata: hashes, version indices and DT_NEEDED association. */
   failures += expect("ELF version hash: known value",
       vex_elf_version_hash("VER_1") == 5941281u, 1);
+  uintptr_t symbol_address = 0;
+  failures += expect("dynsym: rebase ordinary defined symbol",
+      vex_elf_symbol_runtime_address(1, 0x1234, 0x100000, &symbol_address) &&
+          symbol_address == 0x101234, 1);
+  failures += expect("dynsym: preserve SHN_ABS value",
+      vex_elf_symbol_runtime_address(SHN_ABS, 0x1234, 0x100000,
+                                     &symbol_address) && symbol_address == 0x1234, 1);
+  failures += expect("dynsym: reject SHN_UNDEF as a definition",
+      vex_elf_symbol_runtime_address(SHN_UNDEF, 0x1234, 0x100000,
+                                     &symbol_address), 0);
+  failures += expect("dynsym: reject SHN_COMMON",
+      vex_elf_symbol_runtime_address(SHN_COMMON, 0x1234, 0x100000,
+                                     &symbol_address), 0);
+  failures += expect("dynsym: reject load-bias overflow",
+      vex_elf_symbol_runtime_address(1, UINT64_MAX, 1, &symbol_address), 0);
   const char verneed_strings[] = "libfoo.so\0VER_1\0";
   const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
   struct vex_elf_verneed vn = {
