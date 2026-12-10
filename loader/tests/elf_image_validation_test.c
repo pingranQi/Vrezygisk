@@ -187,6 +187,16 @@ int main(void) {
   /* No RELRO is valid. */
   init_image(&eh, phdr);
   failures += expect("4K: no RELRO", validate(&eh, phdr, 0x1000), 1);
+ 
+  /* TLS requires a module registration path this mapper does not implement. */
+  init_image(&eh, phdr);
+  eh.e_phnum = 3;
+  phdr[2].p_type = PT_TLS;
+  phdr[2].p_vaddr = 0x5000;
+  phdr[2].p_filesz = 0x100;
+  phdr[2].p_memsz = 0x200;
+  phdr[2].p_align = 0x10;
+  failures += expect("4K: reject PT_TLS", validate(&eh, phdr, 0x1000), 0);
 
   /* RELRO ending on a runtime page boundary is valid. */
   init_image(&eh, phdr);
