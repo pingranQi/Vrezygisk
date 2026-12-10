@@ -9,6 +9,6 @@ bool magisk_uid_granted_root(uid_t uid);
 
 bool magisk_uid_should_umount(const char *const process);
 
-bool magisk_uid_is_manager(uid_t uid);
+enum uid_manager_state magisk_uid_is_manager(uid_t uid);
 
 #endif
