@@ -45,6 +45,12 @@ static inline bool vex_elf_range_u64(uint64_t limit, uint64_t offset, uint64_t s
   return offset <= limit && size <= limit - offset;
 }
 
+/* GNU hash buckets are zero (empty) or point at/after symoffset. */
+static inline bool vex_elf_gnu_hash_bucket_valid(uint32_t bucket,
+                                                 uint32_t symoffset) {
+  return bucket == 0 || bucket >= symoffset;
+}
+
 static inline bool vex_elf_power_of_two_u64(uint64_t value) {
   return value != 0 && (value & (value - 1)) == 0;
 }
