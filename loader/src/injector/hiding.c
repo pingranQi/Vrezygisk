@@ -158,7 +158,8 @@ static bool collect_maps_snapshot(struct hide_state *state) {
     return false;
   }
 
-  pid_t child = clone(NULL, NULL, SIGCHLD, NULL);
+  /* Raw fork-like clone avoids libc clone()'s child trampoline and atfork handlers. */
+  pid_t child = (pid_t)syscall(SYS_clone, SIGCHLD, 0);
   if (child == -1) {
     PLOGE("anonymous memory: fork maps reader");
     close(sockets[0]);
@@ -171,7 +172,6 @@ static bool collect_maps_snapshot(struct hide_state *state) {
 
     int maps_fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (maps_fd == -1) {
-      PLOGE("anonymous memory: child open /proc/self/maps");
       close(sockets[1]);
       _exit(1);
     }
