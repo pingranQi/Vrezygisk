@@ -37,7 +37,7 @@ int main(void) {
   assert(vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),2,&req));
   assert(req.file_offset==1 && req.name_offset==9 && req.hash==0x1234);
   assert(!vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),3,&req));
-  const char defstrings[] = "\\0libc.so\\0GLIBC_2.17\\0VER_1\\0";
+  const char defstrings[] = "\0libc.so\0GLIBC_2.17\0VER_1\0";
   df.index=3; df.flags=0; df.hash=0x1234; da.name=9;
   memcpy(def,&df,sizeof(df)); memcpy(def+sizeof(df),&da,sizeof(da));
   uint16_t def_index=0;
