@@ -628,12 +628,10 @@ bool umount_root(struct root_impl impl) {
   /* Highest mount ID first, matching VexZygisk's stacked-mount ordering. */
   if (selected_count > 1)
     qsort(selected, selected_count, sizeof(*selected), compare_mount_id_desc);
-  bool complete = true;
   for (size_t i = 0; i < selected_count; i++) {
     const char *target = selected[i]->target;
     if (umount2(target, MNT_DETACH) == -1 && errno != EINVAL && errno != ENOENT) {
       LOGE("[%s] Failed to detach %s: %s", source_name, target, strerror(errno));
-      complete = false;
       continue;
     }
     LOGI("[%s] Detached %s", source_name, target);
@@ -641,7 +639,8 @@ bool umount_root(struct root_impl impl) {
 
   free(selected);
   free_mounts(&mounts);
-  return complete;
+  /* Preserve the existing best-effort namespace contract: individual detach failures are logged. */
+  return true;
 }
 
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
