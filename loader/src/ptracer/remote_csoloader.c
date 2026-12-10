@@ -22,6 +22,7 @@
 
 #include "socket_utils.h"
 #include "elf_image_validation.h"
+#include "vex_relr_decoder.h"
 
 #ifndef DT_RELR
   #define DT_RELR 36
@@ -773,62 +774,48 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
   return true;
 }
 
+struct relr_apply_context {
+  int pid;
+  uintptr_t load_bias;
+  const ElfW(Phdr) *phdr;
+  size_t phnum;
+};
+
+static bool apply_one_relr(uint64_t offset, void *opaque) {
+  struct relr_apply_context *ctx = (struct relr_apply_context *)opaque;
+  if (offset > UINTPTR_MAX - ctx->load_bias ||
+      !vex_elf_load_contains(ctx->phdr, ctx->phnum, offset,
+                             sizeof(ElfW(Addr)), PF_W)) {
+    LOGE("RELR target 0x%" PRIx64 " is outside writable PT_LOAD", offset);
+    return false;
+  }
+
+  uintptr_t target = ctx->load_bias + (uintptr_t)offset;
+  ElfW(Addr) addend = 0;
+  if (!read_remote_addr(ctx->pid, target, &addend)) return false;
+  return write_remote_addr(ctx->pid, target,
+                           (ElfW(Addr))(ctx->load_bias + (uintptr_t)addend));
+}
+
 static bool apply_relr_section(int pid, int fd, const struct elf_dyn_info *info,
                                uintptr_t load_bias, const ElfW(Phdr) *phdr, size_t phnum) {
   if (info->relr_sz == 0) return true;
   const size_t word_size = sizeof(ElfW(Addr));
-  const size_t bitmap_bits = word_size * 8;
-  size_t count = info->relr_sz / word_size;
-  uintptr_t base = 0;
-  bool have_base = false;
+  const size_t count = info->relr_sz / word_size;
+  struct vex_relr_decoder decoder = {0};
+  struct relr_apply_context context = {
+    .pid = pid, .load_bias = load_bias, .phdr = phdr, .phnum = phnum
+  };
 
   for (size_t i = 0; i < count; ++i) {
     ElfW(Addr) entry = 0;
     off_t off = info->relr_off + (off_t)(i * word_size);
-    if (!read_loop_offset(fd, &entry, sizeof(entry), off)) return false;
-
-    if ((entry & 1) == 0) {
-      uintptr_t target_off = (uintptr_t)entry;
-      if ((target_off & (word_size - 1)) != 0 ||
-          target_off > UINTPTR_MAX - load_bias ||
-          !vex_elf_load_contains(phdr, phnum, target_off, word_size, PF_W)) {
-        LOGE("Invalid RELR direct relocation offset 0x%" PRIxPTR, target_off);
-        return false;
-      }
-      uintptr_t target = load_bias + target_off;
-      ElfW(Addr) addend = 0;
-      if (!read_remote_addr(pid, target, &addend)) return false;
-      if (!write_remote_addr(pid, target, (ElfW(Addr))(load_bias + (uintptr_t)addend)))
-        return false;
-      if (target_off > UINTPTR_MAX - word_size) return false;
-      base = target_off + word_size;
-      have_base = true;
-      continue;
-    }
-
-    if (!have_base) {
-      LOGE("RELR bitmap encountered before a direct relocation");
+    if (!read_loop_offset(fd, &entry, sizeof(entry), off) ||
+        !vex_relr_decode_entry(&decoder, (uint64_t)entry, word_size,
+                               apply_one_relr, &context)) {
+      LOGE("Failed to decode/apply RELR entry %zu", i);
       return false;
     }
-    ElfW(Addr) bitmap = entry >> 1;
-    for (size_t bit = 0; bit < bitmap_bits - 1; ++bit) {
-      if ((bitmap & ((ElfW(Addr))1 << bit)) == 0) continue;
-      if (bit > (UINTPTR_MAX - base) / word_size) return false;
-      uintptr_t target_off = base + bit * word_size;
-      if (target_off > UINTPTR_MAX - load_bias ||
-          !vex_elf_load_contains(phdr, phnum, target_off, word_size, PF_W)) {
-        LOGE("RELR bitmap target 0x%" PRIxPTR " is outside writable PT_LOAD", target_off);
-        return false;
-      }
-      uintptr_t target = load_bias + target_off;
-      ElfW(Addr) addend = 0;
-      if (!read_remote_addr(pid, target, &addend) ||
-          !write_remote_addr(pid, target, (ElfW(Addr))(load_bias + (uintptr_t)addend)))
-        return false;
-    }
-    const uintptr_t advance = (bitmap_bits - 1) * word_size;
-    if (base > UINTPTR_MAX - advance) return false;
-    base += advance;
   }
   return true;
 }
