@@ -263,8 +263,6 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
   ElfW(Shdr) *sysv_hash_shdr = NULL;
   ElfW(Shdr) *gnu_hash_shdr = NULL;
   uint16_t dynsym_index = SHN_UNDEF;
-  uint16_t sysv_hash_index = SHN_UNDEF;
-  uint16_t gnu_hash_index = SHN_UNDEF;
 
   char *section_str = NULL;
   size_t section_str_size = 0;
@@ -390,7 +388,6 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
             return NULL;
           }
           sysv_hash_shdr = section_h;
-          sysv_hash_index = (uint16_t)i;
           ElfW(Word) *d_un = offsetOf_Word(img->header, section_h->sh_offset);
 
           if (section_h->sh_size >= 2 * sizeof(ElfW(Word))) {
@@ -419,7 +416,6 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
             return NULL;
           }
           gnu_hash_shdr = section_h;
-          gnu_hash_index = (uint16_t)i;
           ElfW(Word) *d_buf = offsetOf_Word(img->header, section_h->sh_offset);
 
           if (section_h->sh_size >= 4 * sizeof(ElfW(Word))) {
@@ -647,7 +643,11 @@ bool _load_symtabs(ElfImg *img) {
 
 #if !defined(__LP64__)
 static ElfW(Addr) GnuLookupLegacy(ElfImg *restrict img, const char *name, uint32_t hash, unsigned char *sym_type) {
-  if (img->gnu_nbucket_ == 0 || img->gnu_bloom_size_ == 0 || !img->gnu_bloom_filter_ || !img->gnu_bucket_ || !img->gnu_chain_ || !img->dynsym_start || !img->strtab_start)
+  if (img->gnu_nbucket_ == 0 || img->gnu_bloom_size_ == 0 ||
+      !img->gnu_bloom_filter_ || !img->gnu_bucket_ || !img->gnu_chain_ ||
+      !img->dynsym || !img->strtab || !img->dynsym_start || !img->strtab_start ||
+      img->dynsym->sh_entsize != sizeof(ElfW(Sym)) ||
+      img->gnu_shift2_ >= 32u)
     return 0;
 
   static const size_t bloom_mask_bits = sizeof(uintptr_t) * 8;
@@ -727,7 +727,9 @@ static ElfW(Addr) GnuLookupLegacy(ElfImg *restrict img, const char *name, uint32
 }
 
 static ElfW(Addr) ElfLookupLegacy(ElfImg *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type) {
-  if (img->nbucket_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym_start || !img->strtab_start)
+  if (img->nbucket_ == 0 || !img->bucket_ || !img->chain_ ||
+      !img->dynsym || !img->strtab || !img->dynsym_start || !img->strtab_start ||
+      img->dynsym->sh_entsize != sizeof(ElfW(Sym)))
     return 0;
 
   char *strings = (char *)img->strtab_start;
