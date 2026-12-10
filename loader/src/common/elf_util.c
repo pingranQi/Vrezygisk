@@ -522,6 +522,15 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       }
     } else {
       LOGE(".dynsym sh_link (%u) is out of bounds (%u)", dynsym_shdr->sh_link, img->header->e_shnum);
+      ElfImg_destroy(img);
+      return NULL;
+    }
+
+    size_t dynsym_count = (size_t)(dynsym_shdr->sh_size / sizeof(ElfW(Sym)));
+    if (dynsym_shdr->sh_info > dynsym_count) {
+      LOGE(".dynsym sh_info exceeds its symbol count in %s", elf);
+      ElfImg_destroy(img);
+      return NULL;
     }
   }
 
