@@ -512,6 +512,8 @@ void free_mounts(struct mountinfos *restrict mounts) {
 
 bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mounts) {
   if (pid == NULL || mounts == NULL) return false;
+  mounts->mounts = NULL;
+  mounts->length = 0;
 
   char path[PATH_MAX];
   int path_len = snprintf(path, sizeof(path), "/proc/%s/mountinfo", pid);
@@ -523,8 +525,6 @@ bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mount
     return false;
   }
 
-  mounts->mounts = NULL;
-  mounts->length = 0;
   char *line = NULL;
   size_t line_cap = 0;
   bool ok = true;
@@ -626,7 +626,8 @@ bool umount_root(struct root_impl impl) {
   }
 
   /* Highest mount ID first, matching VexZygisk's stacked-mount ordering. */
-  qsort(selected, selected_count, sizeof(*selected), compare_mount_id_desc);
+  if (selected_count > 1)
+    qsort(selected, selected_count, sizeof(*selected), compare_mount_id_desc);
   bool complete = true;
   for (size_t i = 0; i < selected_count; i++) {
     const char *target = selected[i]->target;
