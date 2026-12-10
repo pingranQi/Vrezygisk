@@ -846,6 +846,10 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
 
   /* INFO: Undefined symbol - resolve from external libraries. */
   if (sym.st_name == 0 || sym.st_name >= info->strsz) return false;
+  const char *name = &info->strtab[sym.st_name];
+  if (!name || !*name ||
+      !memchr(name, '\0', info->strsz - sym.st_name))
+    return false;
 
   /* Never bind a versioned import by name alone. find_func_addr/getSymbAddress
    * does not expose GNU version matching, so an unversioned fallback could bind
@@ -856,8 +860,7 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
     bool version_hidden = false;
     off_t versym_entry_off = info->versym_off +
         (off_t)(sym_idx * sizeof(raw_version));
-    if (sym_idx >= info->nsyms ||
-        !read_loop_offset(fd, &raw_version, sizeof(raw_version), versym_entry_off) ||
+    if (!read_loop_offset(fd, &raw_version, sizeof(raw_version), versym_entry_off) ||
         !vex_elf_versym_index(&raw_version, sizeof(raw_version), 1, 0,
                               &version_index, &version_hidden)) {
       LOGE("Failed to read DT_VERSYM for undefined symbol %s", name);
@@ -870,11 +873,6 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
       return false;
     }
   }
-
-  const char *name = &info->strtab[sym.st_name];
-  if (!name || !*name ||
-      !memchr(name, '\0', info->strsz - sym.st_name))
-    return false;
 
   /* TODO: In CSOLoader, they're optional. Since it's broken to solve those *ATM*, just bypass. */
   if (strcmp(name, "__register_frame") == 0 || strcmp(name, "__deregister_frame") == 0) {
