@@ -404,6 +404,12 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   size_t verneed_count = 0, verdef_count = 0;
   bool seen_versym = false, seen_verneed = false, seen_verneed_count = false;
   bool seen_verdef = false, seen_verdef_count = false;
+  /* Singleton DT_* tags must not silently use last-one-wins semantics. */
+  bool seen_symtab = false, seen_strtab = false, seen_strsz = false, seen_syment = false;
+  bool seen_rel = false, seen_relsz = false, seen_rela = false, seen_relasz = false;
+  bool seen_jmprel = false, seen_pltrelsz = false, seen_pltrel = false;
+  bool seen_gnu_hash = false, seen_sysv_hash = false;
+  bool seen_init = false, seen_init_array = false, seen_init_arraysz = false;
 
   size_t needed_count = 0;
   for (size_t i = 0; i < dyn_count; i++) {
@@ -424,17 +430,39 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   for (size_t i = 0; i < dyn_count; i++) {
     uintptr_t tag = (uintptr_t)dyn[i].d_tag;
     switch (tag) {
-      case DT_SYMTAB:    symtab_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_STRTAB:    strtab_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_STRSZ:     strsz = (size_t)dyn[i].d_un.d_val; break;
-      case DT_SYMENT:    syment = (size_t)dyn[i].d_un.d_val; break;
-      case DT_REL:       rel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_RELSZ:     rel_sz = (size_t)dyn[i].d_un.d_val; break;
-      case DT_RELA:      rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_RELASZ:    rela_sz = (size_t)dyn[i].d_un.d_val; break;
-      case DT_JMPREL:    jmprel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_PLTRELSZ:  jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
-      case DT_PLTREL:    out->pltrel_type = (int)dyn[i].d_un.d_val; break;
+      case DT_SYMTAB:
+        if (seen_symtab) goto cleanup;
+        seen_symtab = true; symtab_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_STRTAB:
+        if (seen_strtab) goto cleanup;
+        seen_strtab = true; strtab_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_STRSZ:
+        if (seen_strsz) goto cleanup;
+        seen_strsz = true; strsz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_SYMENT:
+        if (seen_syment) goto cleanup;
+        seen_syment = true; syment = (size_t)dyn[i].d_un.d_val; break;
+      case DT_REL:
+        if (seen_rel) goto cleanup;
+        seen_rel = true; rel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_RELSZ:
+        if (seen_relsz) goto cleanup;
+        seen_relsz = true; rel_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_RELA:
+        if (seen_rela) goto cleanup;
+        seen_rela = true; rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_RELASZ:
+        if (seen_relasz) goto cleanup;
+        seen_relasz = true; rela_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_JMPREL:
+        if (seen_jmprel) goto cleanup;
+        seen_jmprel = true; jmprel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_PLTRELSZ:
+        if (seen_pltrelsz) goto cleanup;
+        seen_pltrelsz = true; jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_PLTREL:
+        if (seen_pltrel) goto cleanup;
+        seen_pltrel = true; out->pltrel_type = (int)dyn[i].d_un.d_val; break;
       case DT_RELR:
       case DT_ANDROID_RELR:
         if (seen_relr_ptr) goto cleanup;
@@ -498,11 +526,21 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         seen_verdef_count = true;
         verdef_count = (size_t)dyn[i].d_un.d_val;
         break;
-      case DT_GNU_HASH:  gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_HASH:      sysv_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_INIT:      out->init_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_INIT_ARRAY: out->init_array_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_INIT_ARRAYSZ: out->init_array_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_GNU_HASH:
+        if (seen_gnu_hash) goto cleanup;
+        seen_gnu_hash = true; gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_HASH:
+        if (seen_sysv_hash) goto cleanup;
+        seen_sysv_hash = true; sysv_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_INIT:
+        if (seen_init) goto cleanup;
+        seen_init = true; out->init_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_INIT_ARRAY:
+        if (seen_init_array) goto cleanup;
+        seen_init_array = true; out->init_array_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_INIT_ARRAYSZ:
+        if (seen_init_arraysz) goto cleanup;
+        seen_init_arraysz = true; out->init_array_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_NEEDED: {
         if (needed_str_offsets && needed_i < needed_count)
           needed_str_offsets[needed_i++] = (size_t)dyn[i].d_un.d_val;
@@ -519,7 +557,14 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   for (size_t i = 0; i < dyn_count; ++i) {
     if (dyn[i].d_tag == DT_NULL) { has_dyn_null = true; break; }
   }
-  if (!has_dyn_null || syment != sizeof(ElfW(Sym))) {
+  if (!has_dyn_null || syment != sizeof(ElfW(Sym)) ||
+      (seen_rel != seen_relsz) || (seen_rela != seen_relasz) ||
+      (seen_jmprel != seen_pltrelsz) || (seen_jmprel != seen_pltrel) ||
+      (seen_init_array != seen_init_arraysz) ||
+      (seen_jmprel && (jmprel_vaddr == 0 || jmprel_sz == 0)) ||
+      (seen_rel && ((rel_vaddr == 0) != (rel_sz == 0))) ||
+      (seen_rela && ((rela_vaddr == 0) != (rela_sz == 0))) ||
+      (seen_init_array && ((out->init_array_vaddr == 0) != (out->init_array_sz == 0)))) {
     LOGE("Malformed PT_DYNAMIC or unsupported symbol entry size");
     goto cleanup;
   }
