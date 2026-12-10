@@ -864,9 +864,10 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     out->verneed_sz = available;
     uint8_t *table = (uint8_t *)malloc(available);
     if (!table || !read_loop_offset(fd, table, available, out->verneed_off) ||
-        !vex_elf_validate_verneed(table, available, verneed_count,
-                                  out->strtab, out->strsz)) {
-      LOGE("Malformed DT_VERNEED table");
+        !vex_elf_verneed_files_match_needed(table, available, verneed_count,
+                                            out->strtab, out->strsz,
+                                            needed_str_offsets, needed_count)) {
+      LOGE("Malformed DT_VERNEED table or vn_file is not a DT_NEEDED entry");
       free(table);
       goto cleanup;
     }
