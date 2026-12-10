@@ -453,6 +453,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   if (seen_relr_ptr != seen_relr_size ||
+      (seen_relr_ptr && (relr_vaddr == 0 || relr_sz == 0)) ||
       ((seen_relr_ent && !seen_relr_ptr) || (relr_vaddr == 0) != (relr_sz == 0)) ||
       relr_sz > (16u * 1024u * 1024u) ||
       (relr_sz != 0 && (relr_ent != sizeof(ElfW(Addr)) ||
@@ -465,9 +466,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   out->relr_sz = relr_sz;
 
 #ifdef __LP64__
-  if (seen_android_rel_ptr != seen_android_rel_size ||
-      android_rel_vaddr != 0 || android_rel_sz != 0 ||
+  if (seen_android_rel_ptr || seen_android_rel_size ||
       seen_android_rela_ptr != seen_android_rela_size ||
+      (seen_android_rela_ptr && (android_rela_vaddr == 0 || android_rela_sz == 0)) ||
       ((android_rela_vaddr == 0) != (android_rela_sz == 0)) ||
       android_rela_sz > (16u * 1024u * 1024u) ||
       (android_rela_sz != 0 &&
@@ -478,9 +479,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
   out->android_rela_sz = android_rela_sz;
 #else
-  if (seen_android_rela_ptr != seen_android_rela_size ||
-      android_rela_vaddr != 0 || android_rela_sz != 0 ||
+  if (seen_android_rela_ptr || seen_android_rela_size ||
       seen_android_rel_ptr != seen_android_rel_size ||
+      (seen_android_rel_ptr && (android_rel_vaddr == 0 || android_rel_sz == 0)) ||
       ((android_rel_vaddr == 0) != (android_rel_sz == 0)) ||
       android_rel_sz > (16u * 1024u * 1024u) ||
       (android_rel_sz != 0 &&
