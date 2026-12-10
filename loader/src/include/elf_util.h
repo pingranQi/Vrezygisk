@@ -30,6 +30,7 @@ typedef struct {
   uint32_t nbucket_;
   uint32_t *bucket_;
   uint32_t *chain_;
+  uint32_t nchain_;
 
   uint32_t gnu_nbucket_;
   uint32_t gnu_symndx_;
@@ -38,6 +39,7 @@ typedef struct {
   uintptr_t *gnu_bloom_filter_;
   uint32_t *gnu_bucket_;
   uint32_t *gnu_chain_;
+  size_t gnu_chain_count_;
 
   ElfW(Shdr) *symtab;
   ElfW(Off) symtab_offset;
