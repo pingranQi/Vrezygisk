@@ -122,9 +122,15 @@ static inline bool vex_elf_verneed_files_match_needed(
   for (size_t i = 0; i < count; ++i) {
     struct vex_elf_verneed need;
     memcpy(&need, b + off, sizeof(need));
+    const char *required_file = strtab + need.file;
     bool matched = false;
     for (size_t j = 0; j < needed_count; ++j) {
-      if (needed_offsets[j] == need.file) { matched = true; break; }
+      if (!vex_elf_version_string(strtab, strsz, needed_offsets[j]))
+        return false;
+      if (strcmp(strtab + needed_offsets[j], required_file) == 0) {
+        matched = true;
+        break;
+      }
     }
     if (!matched) return false;
     if (i + 1 < count) off += need.next;
