@@ -51,6 +51,22 @@ static inline bool vex_elf_add_overflow_u64(uint64_t a, uint64_t b, uint64_t *ou
   return false;
 }
 
+/* Return a checked page-rounded half-open interval [begin, end). */
+static inline bool vex_elf_page_range_u64(uint64_t address, uint64_t size,
+                                          uint64_t page_size,
+                                          uint64_t *out_begin,
+                                          uint64_t *out_end) {
+  uint64_t end;
+  if (!out_begin || !out_end || !vex_elf_power_of_two_u64(page_size) ||
+      vex_elf_add_overflow_u64(address, size, &end) ||
+      end > UINT64_MAX - (page_size - 1))
+    return false;
+
+  *out_begin = address & ~(page_size - 1);
+  *out_end = (end + page_size - 1) & ~(page_size - 1);
+  return *out_end >= *out_begin;
+}
+
 static inline bool vex_elf_load_contains(const ElfW(Phdr) *phdr, size_t phnum,
                                          uint64_t address, uint64_t size,
                                          ElfW(Word) required_flags) {
@@ -146,8 +162,34 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
       if ((uint64_t)p->p_vaddr < other_end && other_start < end) return false;
     }
 
-    const uint64_t begin = (uint64_t)p->p_vaddr & ~((uint64_t)page_size - 1);
-    const uint64_t rounded_end = (end + page_size - 1) & ~((uint64_t)page_size - 1);
+    uint64_t begin = 0, rounded_end = 0;
+    if (!vex_elf_page_range_u64((uint64_t)p->p_vaddr,
+                                (uint64_t)p->p_memsz,
+                                (uint64_t)page_size,
+                                &begin, &rounded_end))
+      return false;
+
+    /*
+     * The remote mapper uses MAP_FIXED per PT_LOAD. Byte-disjoint segments
+     * can still occupy the same kernel page (especially with larger pages).
+     * Reject such layouts rather than letting a later mapping overwrite an
+     * earlier segment or silently merge incompatible permissions.
+     */
+    for (size_t j = 0; j < i; ++j) {
+      const ElfW(Phdr) *other = &phdr[j];
+      if (other->p_type != PT_LOAD || other->p_memsz == 0) continue;
+
+      uint64_t other_begin = 0, other_end = 0;
+      if (!vex_elf_page_range_u64((uint64_t)other->p_vaddr,
+                                  (uint64_t)other->p_memsz,
+                                  (uint64_t)page_size,
+                                  &other_begin, &other_end))
+        return false;
+
+      if (begin < other_end && other_begin < rounded_end)
+        return false;
+    }
+
     if (begin < low) low = begin;
     if (rounded_end > high) high = rounded_end;
     if (++load_count > VEX_ELF_MAX_LOAD_SEGMENTS) return false;
