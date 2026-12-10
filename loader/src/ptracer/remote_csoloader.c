@@ -697,6 +697,41 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   out->android_rel_sz = android_rel_sz;
 #endif
 
+  /* Distinct dynamic relocation streams must not alias: REL/RELA records
+   * mutate targets, so parsing an overlapping PLT/RELR/APS2 stream twice can
+   * apply addends more than once. */
+  const struct {
+    off_t off;
+    size_t size;
+    const char *name;
+  } relocation_ranges[] = {
+    {out->rel_off, out->rel_sz, "DT_REL"},
+    {out->rela_off, out->rela_sz, "DT_RELA"},
+    {out->jmprel_off, out->jmprel_sz, "DT_JMPREL"},
+    {out->relr_off, out->relr_sz, "DT_RELR"},
+    {out->android_rel_off, out->android_rel_sz, "DT_ANDROID_REL"},
+    {out->android_rela_off, out->android_rela_sz, "DT_ANDROID_RELA"}
+  };
+  const size_t relocation_range_count =
+      sizeof(relocation_ranges) / sizeof(relocation_ranges[0]);
+  for (size_t i = 0; i < relocation_range_count; ++i) {
+    if (relocation_ranges[i].size == 0) continue;
+    if (relocation_ranges[i].off < 0) goto cleanup;
+    for (size_t j = 0; j < i; ++j) {
+      if (relocation_ranges[j].size == 0) continue;
+      if (relocation_ranges[j].off < 0 ||
+          !vex_elf_ranges_disjoint_u64(
+              (uint64_t)relocation_ranges[i].off,
+              (uint64_t)relocation_ranges[i].size,
+              (uint64_t)relocation_ranges[j].off,
+              (uint64_t)relocation_ranges[j].size)) {
+        LOGE("%s overlaps %s", relocation_ranges[i].name,
+             relocation_ranges[j].name);
+        goto cleanup;
+      }
+    }
+  }
+
   /* INFO: Read string table into memory */
   out->strtab = (char *)malloc(strsz + 1);
   if (!out->strtab) {
