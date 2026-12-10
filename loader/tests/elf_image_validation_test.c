@@ -161,6 +161,13 @@ int main(void) {
   failures += expect("VERNEED: reject reserved version index",
       vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings)), 0);
+  vna.other = 0x7f02u;
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
+  failures += expect("VERNEED: accept highest non-reserved index range",
+      vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings)), 1);
+  vna.other = 2;
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
 
   const char verdef_strings[] = "VER_1\0";
   struct vex_elf_verdef vd = {
@@ -186,6 +193,20 @@ int main(void) {
       vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
           verdef_strings, sizeof(verdef_strings)), 0);
   vd.hash = vex_elf_version_hash(verdef_strings);
+  vd.flags = 1u;
+  memcpy(verdef_blob, &vd, sizeof(vd));
+  vd.flags = 0;
+  vd.index = 0x7f02u;
+  memcpy(verdef_blob, &vd, sizeof(vd));
+  failures += expect("VERDEF: accept highest non-reserved index range",
+      vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings)), 1);
+  vd.index = 0xff02u;
+  memcpy(verdef_blob, &vd, sizeof(vd));
+  failures += expect("VERDEF: reject reserved raw index",
+      vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings)), 0);
+  vd.index = 2;
   vd.flags = 1u;
   memcpy(verdef_blob, &vd, sizeof(vd));
   failures += expect("VERDEF: reject BASE flag on non-base index",
