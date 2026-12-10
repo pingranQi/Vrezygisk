@@ -28,6 +28,7 @@ Vrezygisk 当前实现并不落后于 VexZygisk：它有 fork 等价的 maps sna
 - 解析 `DT_INIT`、`DT_INIT_ARRAY`、`DT_INIT_ARRAYSZ`。
 - 在 relocation 完成且 PT_LOAD 最终权限设置后，按顺序执行 `DT_INIT` 和 `DT_INIT_ARRAY`。
 - 限制 init array 最多执行 4096 项；每次远程调用后恢复 tracer 寄存器；构造函数异常时停止后续初始化并保留 loader 清理流程。
+- 移植 Vex 的 raw syscall 错误码检测：远程 mmap 对 `-errno`（-1 到 -4095）统一判错，避免只识别 `MAP_FAILED` 而漏掉 `-ENOMEM` 等错误。
 - 保留 Vrezygisk 自身的 32-bit `mmap2` offset 处理、符号解析和依赖库路径匹配，不引入 Vex 的 ELF64-only cache。
 
 待 CI 验证构建；设备侧仍需验证 constructor 执行和异常恢复。
