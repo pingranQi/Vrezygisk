@@ -733,23 +733,66 @@ static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
 }
 
 /* Run constructors only after relocations and final page protections are in place. */
-static void run_init_functions(int pid, struct user_regs_struct *regs,
-                               struct maps_info *remote_map,
-                               const struct elf_dyn_info *info, uintptr_t load_bias) {
+static bool run_init_functions(int pid, struct user_regs_struct *regs,
+                                struct maps_info *remote_map,
+                                const struct elf_dyn_info *info, uintptr_t load_bias,
+                                const ElfW(Phdr) *phdr, size_t phnum) {
   struct user_regs_struct saved = *regs;
   void *return_addr = find_module_return_addr(remote_map, "libc.so");
 
   if (!return_addr) {
     LOGE("Failed to find a return address in libc.so, skipping library initializers");
-    return;
+    return true;
+  }
+
+  if (info->init_vaddr &&
+      (!vex_elf_load_contains(phdr, phnum, (uint64_t)info->init_vaddr, 1, PF_X) ||
+       (uintptr_t)info->init_vaddr > UINTPTR_MAX - load_bias)) {
+    LOGE("DT_INIT points outside executable PT_LOAD memory");
+    return false;
   }
 
   size_t count = 0;
-  if (info->init_array_vaddr && info->init_array_sz) {
+  if (info->init_array_sz != 0) {
+    if (info->init_array_vaddr == 0 ||
+        info->init_array_sz % sizeof(ElfW(Addr)) != 0 ||
+        info->init_array_sz / sizeof(ElfW(Addr)) > 4096 ||
+        !vex_elf_load_contains(phdr, phnum, (uint64_t)info->init_array_vaddr,
+                              (uint64_t)info->init_array_sz, PF_R) ||
+        (uintptr_t)info->init_array_vaddr > UINTPTR_MAX - load_bias) {
+      LOGE("DT_INIT_ARRAY range is invalid or exceeds the constructor limit");
+      return false;
+    }
     count = info->init_array_sz / sizeof(ElfW(Addr));
-    if (count > 4096) {
-      LOGW("DT_INIT_ARRAY declares %zu entries, clamping to 4096", count);
-      count = 4096;
+  }
+
+  /* Validate every constructor pointer before executing any module code. */
+  ElfW(Addr) *constructors = NULL;
+  if (count != 0) {
+    constructors = (ElfW(Addr) *)calloc(count, sizeof(*constructors));
+    if (!constructors) {
+      LOGE("Failed to allocate constructor validation table");
+      return false;
+    }
+
+    uintptr_t array_base = load_bias + (uintptr_t)info->init_array_vaddr;
+    for (size_t i = 0; i < count; ++i) {
+      uintptr_t slot = array_base + i * sizeof(ElfW(Addr));
+      if (read_proc(pid, slot, &constructors[i], sizeof(constructors[i])) !=
+          (ssize_t)sizeof(constructors[i])) {
+        LOGE("Failed to read DT_INIT_ARRAY entry %zu at %p", i, (void *)slot);
+        free(constructors);
+        return false;
+      }
+
+      uintptr_t fn = (uintptr_t)constructors[i];
+      if (fn == 0) continue;
+      if (fn < load_bias ||
+          !vex_elf_load_contains(phdr, phnum, (uint64_t)(fn - load_bias), 1, PF_X)) {
+        LOGE("DT_INIT_ARRAY[%zu] points outside executable PT_LOAD memory", i);
+        free(constructors);
+        return false;
+      }
     }
   }
 
@@ -761,33 +804,30 @@ static void run_init_functions(int pid, struct user_regs_struct *regs,
     *regs = saved;
     if (faulted) {
       LOGE("DT_INIT faulted, skipping remaining initializers");
-      return;
+      free(constructors);
+      return false;
     }
   }
 
-  for (size_t i = 0; i < count; i++) {
-    uintptr_t slot = load_bias + (uintptr_t)info->init_array_vaddr + i * sizeof(ElfW(Addr));
-    ElfW(Addr) fn_value = 0;
-    if (read_proc(pid, slot, &fn_value, sizeof(fn_value)) != (ssize_t)sizeof(fn_value)) {
-      LOGE("Failed to read DT_INIT_ARRAY entry %zu at %p", i, (void *)slot);
-      break;
-    }
-    if (!fn_value) continue;
+  for (size_t i = 0; i < count; ++i) {
+    uintptr_t fn = (uintptr_t)constructors[i];
+    if (fn == 0) continue;
 
-    uintptr_t fn = (uintptr_t)fn_value;
     LOGD("calling DT_INIT_ARRAY[%zu] at %p", i, (void *)fn);
     remote_call(pid, regs, fn, (uintptr_t)return_addr, NULL, 0);
     bool faulted = (uintptr_t)regs->REG_IP != (uintptr_t)return_addr;
     *regs = saved;
     if (faulted) {
       LOGE("DT_INIT_ARRAY[%zu] faulted, stopping initializers", i);
-      break;
+      free(constructors);
+      return false;
     }
   }
 
+  free(constructors);
   *regs = saved;
+  return true;
 }
-
 
 bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *regs,
                                              struct maps_info *remote_map, struct maps_info *local_map,
@@ -1196,7 +1236,15 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   }
 
   /* ELF constructors must run after relocation/protection and before module entry. */
-  run_init_functions(pid, regs, remote_map, &dinfo, load_bias);
+  if (!run_init_functions(pid, regs, remote_map, &dinfo, load_bias, phdr, eh.e_phnum)) {
+    LOGE("ELF constructor validation/execution failed");
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+    free((void *)needed_paths);
+    elf_dyn_info_destroy(&dinfo);
+    free(phdr);
+    close(fd);
+    return false;
+  }
 
   ElfW(Addr) entry_value = 0;
   if (!find_dynsym_value(fd, &dinfo, "entry", &entry_value)) {
