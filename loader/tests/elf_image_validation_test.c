@@ -65,7 +65,7 @@ int main(void) {
   int failures = 0;
 
   /* GNU version metadata: hashes, version indices and DT_NEEDED association. */
-  const char verneed_strings[] = "libfoo.so\\0VER_1\\0";
+  const char verneed_strings[] = "libfoo.so\0VER_1\0";
   const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
   struct vex_elf_verneed vn = {
     .version = 1, .count = 1, .file = 0,
@@ -98,7 +98,7 @@ int main(void) {
       vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings)), 0);
 
-  const char verdef_strings[] = "VER_1\\0";
+  const char verdef_strings[] = "VER_1\0";
   struct vex_elf_verdef vd = {
     .version = 1, .flags = 0, .index = 2, .count = 1,
     .hash = 0, .aux = sizeof(struct vex_elf_verdef), .next = 0
