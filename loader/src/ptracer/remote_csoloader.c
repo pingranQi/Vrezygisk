@@ -23,6 +23,37 @@
 #include "socket_utils.h"
 #include "elf_image_validation.h"
 
+#ifndef DT_RELR
+  #define DT_RELR 36
+#endif
+#ifndef DT_RELRSZ
+  #define DT_RELRSZ 35
+#endif
+#ifndef DT_RELRENT
+  #define DT_RELRENT 37
+#endif
+#ifndef DT_ANDROID_RELR
+  #define DT_ANDROID_RELR 0x6fffe000
+#endif
+#ifndef DT_ANDROID_RELRSZ
+  #define DT_ANDROID_RELRSZ 0x6fffe001
+#endif
+#ifndef DT_ANDROID_RELRENT
+  #define DT_ANDROID_RELRENT 0x6fffe003
+#endif
+#ifndef DT_ANDROID_REL
+  #define DT_ANDROID_REL 0x6000000f
+#endif
+#ifndef DT_ANDROID_RELSZ
+  #define DT_ANDROID_RELSZ 0x60000010
+#endif
+#ifndef DT_ANDROID_RELA
+  #define DT_ANDROID_RELA 0x60000011
+#endif
+#ifndef DT_ANDROID_RELASZ
+  #define DT_ANDROID_RELASZ 0x60000012
+#endif
+
 #ifndef DT_INIT
   #define DT_INIT 12
 #endif
@@ -134,22 +165,19 @@ static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
 }
 
 /* INFO: Convert a virtual address to file offset using PT_LOAD segment mapping. */
-static bool vaddr_to_offset(const ElfW(Phdr) *phdr, int phnum, ElfW(Addr) vaddr, off_t *out_off) {
-  for (int i = 0; i < phnum; i++) {
-    if (phdr[i].p_type != PT_LOAD) continue;
-
-    ElfW(Addr) seg_start = phdr[i].p_vaddr;
-    ElfW(Addr) seg_end = phdr[i].p_vaddr + phdr[i].p_filesz;
-
-    if (vaddr < seg_start || vaddr >= seg_end) continue;
-
-    *out_off = (off_t)phdr[i].p_offset + (off_t)(vaddr - seg_start);
-
+static bool vaddr_range_to_offset(const ElfW(Phdr) *phdr, size_t phnum,
+                                  ElfW(Addr) vaddr, size_t size, off_t *out_off) {
+  for (size_t i = 0; i < phnum; ++i) {
+    if (phdr[i].p_type != PT_LOAD || vaddr < phdr[i].p_vaddr) continue;
+    uint64_t delta = (uint64_t)vaddr - (uint64_t)phdr[i].p_vaddr;
+    if (!vex_elf_range_u64((uint64_t)phdr[i].p_filesz, delta, (uint64_t)size) ||
+        delta > (uint64_t)INT64_MAX - (uint64_t)phdr[i].p_offset)
+      continue;
+    *out_off = (off_t)((uint64_t)phdr[i].p_offset + delta);
     return true;
   }
-
-  LOGE("Failed to find vaddr to offset mapping for vaddr: 0x%" PRIxPTR, (uintptr_t)vaddr);
-
+  LOGE("ELF virtual range 0x%" PRIxPTR "+0x%zx is not file-backed",
+       (uintptr_t)vaddr, size);
   return false;
 }
 
@@ -182,6 +210,8 @@ struct elf_dyn_info {
   size_t rela_sz;
   off_t jmprel_off;
   size_t jmprel_sz;
+  off_t relr_off;
+  size_t relr_sz;
   int pltrel_type;
 
   ElfW(Addr) init_vaddr;
@@ -233,7 +263,13 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   out->dyn_off = (off_t)dyn_phdr->p_offset;
   out->dyn_sz = (size_t)dyn_phdr->p_filesz;
 
+  if (out->dyn_sz % sizeof(ElfW(Dyn)) != 0 ||
+      out->dyn_sz / sizeof(ElfW(Dyn)) > 65536) {
+    LOGE("PT_DYNAMIC has invalid size");
+    return false;
+  }
   size_t dyn_count = out->dyn_sz / sizeof(ElfW(Dyn));
+  if (dyn_count == 0) return false;
 
   dyn = (ElfW(Dyn) *)calloc(dyn_count, sizeof(ElfW(Dyn)));
   if (!dyn) {
@@ -257,6 +293,11 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   size_t rel_sz = 0;
   size_t rela_sz = 0;
   size_t jmprel_sz = 0;
+  ElfW(Addr) relr_vaddr = 0;
+  size_t relr_sz = 0;
+  size_t relr_ent = sizeof(ElfW(Addr));
+  ElfW(Addr) android_rel_vaddr = 0, android_rela_vaddr = 0;
+  size_t android_rel_sz = 0, android_rela_sz = 0;
   size_t strsz = 0;
   size_t syment = 0;
 
@@ -290,6 +331,16 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       case DT_JMPREL:    jmprel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_PLTRELSZ:  jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_PLTREL:    out->pltrel_type = (int)dyn[i].d_un.d_val; break;
+      case DT_RELR:
+      case DT_ANDROID_RELR: relr_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_RELRSZ:
+      case DT_ANDROID_RELRSZ: relr_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_RELRENT:
+      case DT_ANDROID_RELRENT: relr_ent = (size_t)dyn[i].d_un.d_val; break;
+      case DT_ANDROID_REL: android_rel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_ANDROID_RELSZ: android_rel_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_ANDROID_RELA: android_rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_ANDROID_RELASZ: android_rela_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_GNU_HASH:  gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_INIT:      out->init_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_INIT_ARRAY: out->init_array_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
@@ -306,16 +357,25 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
 
   /* INFO: Validate required entries */
   if (!syment) syment = sizeof(ElfW(Sym));
+  bool has_dyn_null = false;
+  for (size_t i = 0; i < dyn_count; ++i) {
+    if (dyn[i].d_tag == DT_NULL) { has_dyn_null = true; break; }
+  }
+  if (!has_dyn_null || syment != sizeof(ElfW(Sym)) ||
+      android_rel_vaddr || android_rel_sz || android_rela_vaddr || android_rela_sz) {
+    LOGE("Malformed PT_DYNAMIC or unsupported Android APS2 relocation table");
+    goto cleanup;
+  }
 
-  if (!symtab_vaddr || !strtab_vaddr || !strsz) {
+  if (!symtab_vaddr || !strtab_vaddr || !strsz || strsz > (16u * 1024u * 1024u)) {
     LOGE("Missing DT_SYMTAB/DT_STRTAB/DT_STRSZ");
 
     goto cleanup;
   }
 
   /* INFO: Convert virtual addresses to file offsets */
-  if (!vaddr_to_offset(phdr, eh->e_phnum, symtab_vaddr, &out->symtab_off) ||
-      !vaddr_to_offset(phdr, eh->e_phnum, strtab_vaddr, &out->strtab_off)) {
+  if (!vaddr_range_to_offset(phdr, eh->e_phnum, symtab_vaddr, sizeof(ElfW(Sym)), &out->symtab_off) ||
+      !vaddr_range_to_offset(phdr, eh->e_phnum, strtab_vaddr, strsz, &out->strtab_off)) {
     LOGE("Failed vaddr_to_offset for symtab/strtab");
 
     goto cleanup;
@@ -323,7 +383,8 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
 
   /* INFO: Convert relocation table virtual addresses to file offsets */
   if (rel_vaddr && rel_sz) {
-    if (!vaddr_to_offset(phdr, eh->e_phnum, rel_vaddr, &out->rel_off)) {
+    if (rel_sz % sizeof(ElfW(Rel)) != 0 ||
+        !vaddr_range_to_offset(phdr, eh->e_phnum, rel_vaddr, rel_sz, &out->rel_off)) {
       LOGE("Failed vaddr_to_offset for DT_REL");
 
       goto cleanup;
@@ -332,7 +393,8 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   if (rela_vaddr && rela_sz) {
-    if (!vaddr_to_offset(phdr, eh->e_phnum, rela_vaddr, &out->rela_off)) {
+    if (rela_sz % sizeof(ElfW(Rela)) != 0 ||
+        !vaddr_range_to_offset(phdr, eh->e_phnum, rela_vaddr, rela_sz, &out->rela_off)) {
       LOGE("Failed vaddr_to_offset for DT_RELA");
 
       goto cleanup;
@@ -341,13 +403,26 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   if (jmprel_vaddr && jmprel_sz) {
-    if (!vaddr_to_offset(phdr, eh->e_phnum, jmprel_vaddr, &out->jmprel_off)) {
+    size_t jmprel_ent = out->pltrel_type == DT_RELA ? sizeof(ElfW(Rela)) :
+                        out->pltrel_type == DT_REL ? sizeof(ElfW(Rel)) : 0;
+    if (jmprel_ent == 0 || jmprel_sz % jmprel_ent != 0 ||
+        !vaddr_range_to_offset(phdr, eh->e_phnum, jmprel_vaddr, jmprel_sz, &out->jmprel_off)) {
       LOGE("Failed vaddr_to_offset for DT_JMPREL");
 
       goto cleanup;
     }
     out->jmprel_sz = jmprel_sz;
   }
+
+  if ((relr_vaddr == 0) != (relr_sz == 0) ||
+      (relr_sz != 0 && (relr_ent != sizeof(ElfW(Addr)) ||
+                        relr_sz % sizeof(ElfW(Addr)) != 0 ||
+                        !vaddr_range_to_offset(phdr, eh->e_phnum, relr_vaddr,
+                                               relr_sz, &out->relr_off)))) {
+    LOGE("Invalid DT_RELR/DT_ANDROID_RELR table");
+    goto cleanup;
+  }
+  out->relr_sz = relr_sz;
 
   /* INFO: Read string table into memory */
   out->strtab = (char *)malloc(strsz + 1);
@@ -698,10 +773,72 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
   return true;
 }
 
+static bool apply_relr_section(int pid, int fd, const struct elf_dyn_info *info,
+                               uintptr_t load_bias, const ElfW(Phdr) *phdr, size_t phnum) {
+  if (info->relr_sz == 0) return true;
+  const size_t word_size = sizeof(ElfW(Addr));
+  const size_t bitmap_bits = word_size * 8;
+  size_t count = info->relr_sz / word_size;
+  uintptr_t base = 0;
+  bool have_base = false;
+
+  for (size_t i = 0; i < count; ++i) {
+    ElfW(Addr) entry = 0;
+    off_t off = info->relr_off + (off_t)(i * word_size);
+    if (!read_loop_offset(fd, &entry, sizeof(entry), off)) return false;
+
+    if ((entry & 1) == 0) {
+      uintptr_t target_off = (uintptr_t)entry;
+      if ((target_off & (word_size - 1)) != 0 ||
+          target_off > UINTPTR_MAX - load_bias ||
+          !vex_elf_load_contains(phdr, phnum, target_off, word_size, PF_W)) {
+        LOGE("Invalid RELR direct relocation offset 0x%" PRIxPTR, target_off);
+        return false;
+      }
+      uintptr_t target = load_bias + target_off;
+      ElfW(Addr) addend = 0;
+      if (!read_remote_addr(pid, target, &addend)) return false;
+      if (!write_remote_addr(pid, target, (ElfW(Addr))(load_bias + (uintptr_t)addend)))
+        return false;
+      if (target_off > UINTPTR_MAX - word_size) return false;
+      base = target_off + word_size;
+      have_base = true;
+      continue;
+    }
+
+    if (!have_base) {
+      LOGE("RELR bitmap encountered before a direct relocation");
+      return false;
+    }
+    ElfW(Addr) bitmap = entry >> 1;
+    for (size_t bit = 0; bit < bitmap_bits - 1; ++bit) {
+      if ((bitmap & ((ElfW(Addr))1 << bit)) == 0) continue;
+      if (bit > (UINTPTR_MAX - base) / word_size) return false;
+      uintptr_t target_off = base + bit * word_size;
+      if (target_off > UINTPTR_MAX - load_bias ||
+          !vex_elf_load_contains(phdr, phnum, target_off, word_size, PF_W)) {
+        LOGE("RELR bitmap target 0x%" PRIxPTR " is outside writable PT_LOAD", target_off);
+        return false;
+      }
+      uintptr_t target = load_bias + target_off;
+      ElfW(Addr) addend = 0;
+      if (!read_remote_addr(pid, target, &addend) ||
+          !write_remote_addr(pid, target, (ElfW(Addr))(load_bias + (uintptr_t)addend)))
+        return false;
+    }
+    const uintptr_t advance = (bitmap_bits - 1) * word_size;
+    if (base > UINTPTR_MAX - advance) return false;
+    base += advance;
+  }
+  return true;
+}
+
 static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
                               const char *const *needed_paths, uintptr_t load_bias,
                               const ElfW(Phdr) *phdr, size_t phnum) {
+  if (!apply_relr_section(pid, fd, info, load_bias, phdr, phnum)) return false;
+
   /* INFO: Process RELA section */
   if (info->rela_sz && info->rela_off) {
     if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, phdr, phnum, info->rela_off, info->rela_sz))
