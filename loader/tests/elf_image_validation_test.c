@@ -103,7 +103,7 @@ int main(void) {
   eh.e_phnum = 3;
   phdr[2].p_type = PT_GNU_RELRO;
   phdr[2].p_vaddr = 0x4800;
-  phdr[2].p_memsz = 0x1000;
+  phdr[2].p_memsz = 0x800;
   failures += expect("4K: RELRO starts at PT_LOAD start", validate(&eh, phdr, 0x1000), 1);
 
   init_image(&eh, phdr);
