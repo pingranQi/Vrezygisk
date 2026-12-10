@@ -23,6 +23,7 @@
 #include "socket_utils.h"
 #include "elf_image_validation.h"
 #include "vex_relr_decoder.h"
+#include "vex_aps2_decoder.h"
 
 #ifndef DT_RELR
   #define DT_RELR 36
@@ -213,6 +214,10 @@ struct elf_dyn_info {
   size_t jmprel_sz;
   off_t relr_off;
   size_t relr_sz;
+  off_t android_rel_off;
+  size_t android_rel_sz;
+  off_t android_rela_off;
+  size_t android_rela_sz;
   int pltrel_type;
 
   ElfW(Addr) init_vaddr;
@@ -364,9 +369,8 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   for (size_t i = 0; i < dyn_count; ++i) {
     if (dyn[i].d_tag == DT_NULL) { has_dyn_null = true; break; }
   }
-  if (!has_dyn_null || syment != sizeof(ElfW(Sym)) ||
-      android_rel_vaddr || android_rel_sz || android_rela_vaddr || android_rela_sz) {
-    LOGE("Malformed PT_DYNAMIC or unsupported Android APS2 relocation table");
+  if (!has_dyn_null || syment != sizeof(ElfW(Sym))) {
+    LOGE("Malformed PT_DYNAMIC or unsupported symbol entry size");
     goto cleanup;
   }
 
@@ -426,6 +430,30 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     goto cleanup;
   }
   out->relr_sz = relr_sz;
+
+#ifdef __LP64__
+  if (android_rel_vaddr != 0 || android_rel_sz != 0 ||
+      ((android_rela_vaddr == 0) != (android_rela_sz == 0)) ||
+      android_rela_sz > (16u * 1024u * 1024u) ||
+      (android_rela_sz != 0 &&
+       !vaddr_range_to_offset(phdr, eh->e_phnum, android_rela_vaddr,
+                              android_rela_sz, &out->android_rela_off))) {
+    LOGE("Invalid DT_ANDROID_RELA table for ELF64");
+    goto cleanup;
+  }
+  out->android_rela_sz = android_rela_sz;
+#else
+  if (android_rela_vaddr != 0 || android_rela_sz != 0 ||
+      ((android_rel_vaddr == 0) != (android_rel_sz == 0)) ||
+      android_rel_sz > (16u * 1024u * 1024u) ||
+      (android_rel_sz != 0 &&
+       !vaddr_range_to_offset(phdr, eh->e_phnum, android_rel_vaddr,
+                              android_rel_sz, &out->android_rel_off))) {
+    LOGE("Invalid DT_ANDROID_REL table for ELF32");
+    goto cleanup;
+  }
+  out->android_rel_sz = android_rel_sz;
+#endif
 
   /* INFO: Read string table into memory */
   out->strtab = (char *)malloc(strsz + 1);
@@ -676,6 +704,166 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
   return false;
 }
 
+struct aps2_apply_context {
+  int pid;
+  int fd;
+  const struct elf_dyn_info *info;
+  struct maps_info *local_map;
+  struct maps_info *remote_map;
+  const char *const *needed_paths;
+  uintptr_t load_bias;
+  const ElfW(Phdr) *phdr;
+  size_t phnum;
+};
+
+static bool apply_aps2_rela_record(const struct vex_aps2_reloc *r, void *opaque) {
+  struct aps2_apply_context *ctx = (struct aps2_apply_context *)opaque;
+  if (r->offset > UINTPTR_MAX - ctx->load_bias ||
+      !vex_elf_load_contains(ctx->phdr, ctx->phnum, r->offset,
+                             sizeof(ElfW(Addr)), PF_W))
+    return false;
+
+  uintptr_t target = ctx->load_bias + (uintptr_t)r->offset;
+  unsigned type = (unsigned)ELF_R_TYPE((ElfW(Xword))r->info);
+  unsigned sym = (unsigned)ELF_R_SYM((ElfW(Xword))r->info);
+  ElfW(Addr) value = 0;
+
+#if defined(__aarch64__)
+  if (type == R_AARCH64_RELATIVE) {
+    value = (ElfW(Addr))ctx->load_bias + (ElfW(Addr))r->addend;
+  } else if (type == R_AARCH64_GLOB_DAT || type == R_AARCH64_JUMP_SLOT ||
+             type == R_AARCH64_ABS64) {
+    uintptr_t sym_addr = 0;
+    if (!resolve_symbol_addr(ctx->fd, ctx->info, ctx->local_map, ctx->remote_map,
+                             ctx->needed_paths, ctx->load_bias, sym, &sym_addr))
+      return false;
+    value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r->addend : 0;
+  } else {
+    LOGE("Unsupported APS2 AArch64 RELA type %u", type);
+    return false;
+  }
+#elif defined(__x86_64__)
+  if (type == R_X86_64_RELATIVE) {
+    value = (ElfW(Addr))ctx->load_bias + (ElfW(Addr))r->addend;
+  } else if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT ||
+             type == R_X86_64_64) {
+    uintptr_t sym_addr = 0;
+    if (!resolve_symbol_addr(ctx->fd, ctx->info, ctx->local_map, ctx->remote_map,
+                             ctx->needed_paths, ctx->load_bias, sym, &sym_addr))
+      return false;
+    value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r->addend : 0;
+  } else {
+    LOGE("Unsupported APS2 x86_64 RELA type %u", type);
+    return false;
+  }
+#else
+  (void)type; (void)sym;
+  LOGE("APS2 RELA is unsupported on this architecture");
+  return false;
+#endif
+  return write_remote_addr(ctx->pid, target, value);
+}
+
+static bool apply_aps2_rel_record(const struct vex_aps2_reloc *r, void *opaque) {
+  struct aps2_apply_context *ctx = (struct aps2_apply_context *)opaque;
+  if (r->offset > UINTPTR_MAX - ctx->load_bias ||
+      !vex_elf_load_contains(ctx->phdr, ctx->phnum, r->offset,
+                             sizeof(ElfW(Addr)), PF_W))
+    return false;
+
+  uintptr_t target = ctx->load_bias + (uintptr_t)r->offset;
+  unsigned type = (unsigned)ELF_R_TYPE((ElfW(Word))r->info);
+  unsigned sym = (unsigned)ELF_R_SYM((ElfW(Word))r->info);
+  ElfW(Addr) addend = 0;
+  ElfW(Addr) value = 0;
+
+#if defined(__arm__)
+  if (type == R_ARM_RELATIVE) {
+    if (!read_remote_addr(ctx->pid, target, &addend)) return false;
+    value = (ElfW(Addr))ctx->load_bias + addend;
+  } else if (type == R_ARM_GLOB_DAT || type == R_ARM_JUMP_SLOT ||
+             type == R_ARM_ABS32) {
+    uintptr_t sym_addr = 0;
+    if (!resolve_symbol_addr(ctx->fd, ctx->info, ctx->local_map, ctx->remote_map,
+                             ctx->needed_paths, ctx->load_bias, sym, &sym_addr))
+      return false;
+    if (sym_addr == 0) value = 0;
+    else if (type == R_ARM_ABS32) {
+      if (!read_remote_addr(ctx->pid, target, &addend)) return false;
+      value = (ElfW(Addr))sym_addr + addend;
+    } else value = (ElfW(Addr))sym_addr;
+  } else {
+    LOGE("Unsupported APS2 ARM REL type %u", type);
+    return false;
+  }
+#elif defined(__i386__)
+  if (type == R_386_RELATIVE) {
+    if (!read_remote_addr(ctx->pid, target, &addend)) return false;
+    value = (ElfW(Addr))ctx->load_bias + addend;
+  } else if (type == R_386_GLOB_DAT || type == R_386_JMP_SLOT ||
+             type == R_386_32) {
+    uintptr_t sym_addr = 0;
+    if (!resolve_symbol_addr(ctx->fd, ctx->info, ctx->local_map, ctx->remote_map,
+                             ctx->needed_paths, ctx->load_bias, sym, &sym_addr))
+      return false;
+    if (sym_addr == 0) value = 0;
+    else if (type == R_386_32) {
+      if (!read_remote_addr(ctx->pid, target, &addend)) return false;
+      value = (ElfW(Addr))sym_addr + addend;
+    } else value = (ElfW(Addr))sym_addr;
+  } else {
+    LOGE("Unsupported APS2 i386 REL type %u", type);
+    return false;
+  }
+#else
+  (void)type; (void)sym; (void)addend;
+  LOGE("APS2 REL is unsupported on this architecture");
+  return false;
+#endif
+  return write_remote_addr(ctx->pid, target, value);
+}
+
+static bool apply_aps2_section(int pid, int fd, const struct elf_dyn_info *info,
+                               struct maps_info *local_map, struct maps_info *remote_map,
+                               const char *const *needed_paths, uintptr_t load_bias,
+                               const ElfW(Phdr) *phdr, size_t phnum) {
+  size_t packed_size = 0;
+  off_t packed_off = 0;
+  bool is_rela = false;
+#ifdef __LP64__
+  packed_size = info->android_rela_sz;
+  packed_off = info->android_rela_off;
+  is_rela = true;
+#else
+  packed_size = info->android_rel_sz;
+  packed_off = info->android_rel_off;
+#endif
+  if (packed_size == 0) return true;
+
+  uint8_t *packed = (uint8_t *)malloc(packed_size);
+  if (!packed) return false;
+  if (!read_loop_offset(fd, packed, packed_size, packed_off)) {
+    free(packed);
+    return false;
+  }
+
+  struct aps2_apply_context context = {
+    .pid = pid, .fd = fd, .info = info,
+    .local_map = local_map, .remote_map = remote_map,
+    .needed_paths = needed_paths, .load_bias = load_bias,
+    .phdr = phdr, .phnum = phnum
+  };
+  bool ok;
+#ifdef __LP64__
+  ok = vex_aps2_decode(packed, packed_size, true, apply_aps2_rela_record, &context);
+#else
+  ok = vex_aps2_decode(packed, packed_size, false, apply_aps2_rel_record, &context);
+#endif
+  free(packed);
+  if (!ok) LOGE("Invalid or unsupported APS2 relocation stream");
+  return ok;
+}
+
 static bool write_remote_addr(int pid, uintptr_t addr, ElfW(Addr) value) {
   return write_proc(pid, addr, &value, sizeof(value)) == (ssize_t)sizeof(value);
 }
@@ -892,6 +1080,9 @@ static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
                               const char *const *needed_paths, uintptr_t load_bias,
                               const ElfW(Phdr) *phdr, size_t phnum) {
   if (!apply_relr_section(pid, fd, info, load_bias, phdr, phnum)) return false;
+  if (!apply_aps2_section(pid, fd, info, local_map, remote_map, needed_paths,
+                          load_bias, phdr, phnum))
+    return false;
 
   /* INFO: Process RELA section */
   if (info->rela_sz && info->rela_off) {
