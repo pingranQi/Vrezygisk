@@ -53,6 +53,13 @@ VexZygisk 的 revert-only 路径在被隐藏进程自己的 mount namespace 中�
 
 不迁移 monitor_ctrl/status。VexZygisk 的拆分与其 daemon 控制协议、late-load、目标 respawn 和状态文件相互依赖；Vrezygisk 已有 stale zygote respawn 和自己的 monitor/socket 生命周期。当前没有足够证据证明单独抽取其中某段可在不改变协议的前提下提高稳定性。
 
+### Companion 生命周期（函数级移植）
+
+移植 Vex 的 per-request failure isolation：
+- SIGPIPE 在初始 handshake 前就忽略，避免对端断开时信号直接终止 companion。
+- 单次请求的参数分配、响应写入或线程创建失败只关闭该 client fd 并继续服务后续请求。
+- 主控制 socket 断开仍退出 companion；没有改变 companion 协议和模块 entry 生命周期。
+
 ## 验证状态
 
 - 已加入宿主测试入口：`tests/host/run.sh`。
