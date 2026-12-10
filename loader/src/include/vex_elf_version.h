@@ -42,6 +42,7 @@ static inline bool vex_elf_versym_index(const void *data, size_t size,
   if (raw >= 0xff00u) return false; /* VER_NDX_LORESERVE */
   *out_index = raw & 0x7fffu;
   *out_hidden = (raw & 0x8000u) != 0;
+  if (*out_hidden && *out_index < 2) return false;
   return true;
 }
 static inline bool vex_elf_validate_versym(const void *data, size_t size, size_t count) {
@@ -52,7 +53,9 @@ static inline bool vex_elf_validate_versym(const void *data, size_t size, size_t
   for (size_t i = 0; i < count; ++i) {
     uint16_t raw;
     memcpy(&raw, bytes + i * sizeof(raw), sizeof(raw));
-    if (raw >= 0xff00u) return false; /* reserved raw index range */
+    if (raw >= 0xff00u ||
+        ((raw & 0x8000u) != 0 && (raw & 0x7fffu) < 2))
+      return false; /* reserved raw index or hidden local/global */
   }
   return true;
 }
