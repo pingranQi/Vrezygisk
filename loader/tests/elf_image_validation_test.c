@@ -62,6 +62,10 @@ static int expect(const char *name, int actual, int expected) {
 
 int main(void) {
   int failures = 0;
+  failures += expect("GNU hash: empty bucket", vex_elf_gnu_hash_bucket_valid(0, 7), 1);
+  failures += expect("GNU hash: first hashed symbol", vex_elf_gnu_hash_bucket_valid(7, 7), 1);
+  failures += expect("GNU hash: later hashed symbol", vex_elf_gnu_hash_bucket_valid(11, 7), 1);
+  failures += expect("GNU hash: reject bucket before symoffset", vex_elf_gnu_hash_bucket_valid(6, 7), 0);
   ElfW(Ehdr) eh;
   ElfW(Phdr) phdr[3];
 
