@@ -68,6 +68,13 @@ static inline bool vex_elf_relocation_is_noop(unsigned int type) {
 static inline bool vex_elf_range_u64(uint64_t limit, uint64_t offset, uint64_t size) {
   return offset <= limit && size <= limit - offset;
 }
+/* Reject overlapping or overflowing file-backed metadata ranges. */
+static inline bool vex_elf_ranges_disjoint_u64(uint64_t a, uint64_t a_size,
+                                               uint64_t b, uint64_t b_size) {
+  if (a > UINT64_MAX - a_size || b > UINT64_MAX - b_size) return false;
+  if (a_size == 0 || b_size == 0) return true;
+  return a + a_size <= b || b + b_size <= a;
+}
 
 /* GNU hash buckets are zero (empty) or point at/after symoffset. */
 static inline bool vex_elf_gnu_hash_bucket_valid(uint32_t bucket,
