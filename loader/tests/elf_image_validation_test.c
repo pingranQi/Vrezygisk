@@ -99,8 +99,10 @@ int main(void) {
   tls_probe[0].p_type = PT_TLS;
   failures += expect("PT_TLS: reject TLS program header",
       vex_elf_has_pt_tls(tls_probe, 1), 1);
-  const char verneed_strings[] = "libfoo.so\0VER_1\0";
+  const char verneed_strings[] = "libfoo.so\0VER_1\0libfoo.so\0";
   const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
+  const size_t duplicate_needed_offset =
+      (size_t)sizeof("libfoo.so") + (size_t)sizeof("VER_1");
   struct vex_elf_verneed vn = {
     .version = 1, .count = 1, .file = 0,
     .aux = sizeof(struct vex_elf_verneed), .next = 0
@@ -117,6 +119,14 @@ int main(void) {
   failures += expect("VERNEED: valid hash and needed library",
       vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings), needed_offsets, 1), 1);
+  const size_t duplicate_needed_offsets[] = {duplicate_needed_offset};
+  failures += expect("VERNEED: match duplicate DT_NEEDED string by name",
+      vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings), duplicate_needed_offsets, 1), 1);
+  const size_t invalid_needed_offsets[] = {sizeof(verneed_strings)};
+  failures += expect("VERNEED: reject out-of-range DT_NEEDED name",
+      vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings), invalid_needed_offsets, 1), 0);
   struct vex_elf_version_requirement requirement;
   failures += expect("VERNEED: resolve unique version index",
       vex_elf_find_verneed(verneed_blob, sizeof(verneed_blob), 1,
