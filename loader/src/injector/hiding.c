@@ -158,7 +158,8 @@ static bool collect_maps_snapshot(struct hide_state *state) {
     return false;
   }
 
-  pid_t child = clone(NULL, NULL, SIGCHLD, NULL);
+  /* fork() is the fork-like operation here; clone() requires a child entry point. */
+  pid_t child = fork();
   if (child == -1) {
     PLOGE("anonymous memory: fork maps reader");
     close(sockets[0]);
