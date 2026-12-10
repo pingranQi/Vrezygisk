@@ -212,42 +212,42 @@ bool ksu_uid_should_umount(uid_t uid) {
   return cmd.should_umount;
 }
 
-bool ksu_uid_is_manager(uid_t uid) {
-  /* INFO: If the manager UID is set, we can use it to check if the UID
-             is the manager UID, which is more reliable than checking
-             the KSU manager data directory, as spoofed builds of
-             KernelSU Next have different package names.
-  */
+enum uid_manager_state ksu_uid_is_manager(uid_t uid) {
   if (!ksu_uses_new_ksuctl) {
     if (supports_manager_uid_retrieval) {
       int reply_ok = 0;
-
       uid_t manager_uid = 0;
       prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, &manager_uid, NULL, &reply_ok);
 
-      return APP_ID(uid) == APP_ID(manager_uid);
+      if (reply_ok != KSU_INSTALL_MAGIC1) {
+        LOGW("KernelSU manager UID query via prctl failed; result is unknown.");
+        return UID_MANAGER_UNKNOWN;
+      }
+
+      return APP_ID(uid) == APP_ID(manager_uid) ? UID_MANAGER_YES : UID_MANAGER_NO;
     }
 
     uid_t manager_uid = uid_from_pkg(ksu_manager_pkgs[variant]);
     if (!manager_uid) {
-      LOGE("Failed to retrieve uid for %s", ksu_manager_pkgs[variant]);
-
-      return false;
+      LOGW("Failed to retrieve KernelSU manager UID; result is unknown.");
+      return UID_MANAGER_UNKNOWN;
     }
 
-    return APP_ID(uid) == manager_uid;
+    return APP_ID(uid) == manager_uid ? UID_MANAGER_YES : UID_MANAGER_NO;
   }
 
-  /* INFO: If it uses ioctl, it already has support to get manager UID operation */
-  struct ksu_get_manager_uid_cmd cmd;
+  struct ksu_get_manager_uid_cmd cmd = { 0 };
   if (ioctl(ksu_fd, KSU_IOCTL_GET_MANAGER_UID, &cmd) == -1) {
-    LOGE("Failed to ioctl KSU_IOCTL_GET_MANAGER_UID: %s\n", strerror(errno));
-
-    return false;
+    LOGW("Failed to ioctl KSU_IOCTL_GET_MANAGER_UID: %s; result is unknown.", strerror(errno));
+    return UID_MANAGER_UNKNOWN;
   }
 
-  /* INFO: KernelSU's IOCTL command already returns the app_id. */
-  return APP_ID(uid) == cmd.uid;
+  /* KernelSU uses -1 (UINT32_MAX) while no manager appid is registered. */
+  if ((int32_t)cmd.uid == -1) {
+    return UID_MANAGER_UNKNOWN;
+  }
+
+  return APP_ID(uid) == cmd.uid ? UID_MANAGER_YES : UID_MANAGER_NO;
 }
 
 void ksu_cleanup(void) {
