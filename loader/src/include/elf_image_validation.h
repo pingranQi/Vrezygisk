@@ -35,6 +35,10 @@
 #endif
 
 #define VEX_ELF_MAX_PHDRS 4096u
+
+#ifndef PT_GNU_RELRO
+  #define PT_GNU_RELRO 0x6474e552
+#endif
 #define VEX_ELF_MAX_LOAD_SEGMENTS 64u
 
 static inline bool vex_elf_range_u64(uint64_t limit, uint64_t offset, uint64_t size) {
