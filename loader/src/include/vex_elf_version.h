@@ -151,8 +151,9 @@ static inline bool vex_elf_verneed_files_match_needed(
   bool ok = false;
   for (size_t i = 0; i < needed_count; ++i) {
     size_t name_offset = needed_offsets[i];
-    if (!vex_elf_version_string(strtab, strsz, (uint32_t)name_offset) ||
-        name_offset > UINT32_MAX) goto cleanup;
+    if (name_offset > UINT32_MAX ||
+        !vex_elf_version_string(strtab, strsz, (uint32_t)name_offset))
+      goto cleanup;
     uint32_t hash = vex_elf_version_hash(strtab + name_offset);
     size_t slot = (size_t)hash & (capacity - 1);
     while (slots[slot].used) {
