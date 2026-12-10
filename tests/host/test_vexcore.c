@@ -91,7 +91,7 @@ static void test_elf_lookup(void) {
 }
 
 static void test_export_filtering(void) {
-  static const char dynstr[] = "\\0filtered\\0";
+  static const char dynstr[] = "\0filtered\0";
   const uint32_t hash = vexcore_gnu_hash("filtered");
   const size_t bits = sizeof(uintptr_t) * 8u;
   uintptr_t bloom[1] = {
