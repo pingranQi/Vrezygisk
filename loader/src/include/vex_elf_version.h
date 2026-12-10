@@ -17,7 +17,8 @@ struct vex_elf_verdaux { uint32_t name, next; };
 struct vex_elf_verneed { uint16_t version, count; uint32_t file, aux, next; };
 struct vex_elf_vernaux { uint32_t hash; uint16_t flags, other; uint32_t name, next; };
 static inline bool vex_elf_version_string(const char *s, size_t n, uint32_t o) {
-  return s && o < n && memchr(s + o, '\0', n - o) != NULL;
+  return s && o < n && s[o] != '\0' &&
+         memchr(s + o, '\0', n - o) != NULL;
 }
 /* ELF hash used by GNU version records (SysV hash algorithm). */
 static inline uint32_t vex_elf_version_hash(const char *s) {
