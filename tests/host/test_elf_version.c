@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * /data/adb/modules/rezygisk/tests/host/test_elf_version.c
+ */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "vex_elf_version.h"
+int main(void) {
+  const char strings[] = "\0libc.so\0GLIBC_2.17\0VER_1\0";
+  struct vex_elf_vernaux na = { .hash=0x1234, .other=2, .name=9, .next=0 };
+  struct vex_elf_verneed nd = { .version=1, .count=1, .file=1, .aux=sizeof(nd), .next=0 };
+  uint8_t need[sizeof(nd)+sizeof(na)];
+  memcpy(need,&nd,sizeof(nd)); memcpy(need+sizeof(nd),&na,sizeof(na));
+  assert(vex_elf_validate_verneed(need,sizeof(need),1,strings,sizeof(strings)));
+  na.name=UINT32_MAX; memcpy(need+sizeof(nd),&na,sizeof(na));
+  assert(!vex_elf_validate_verneed(need,sizeof(need),1,strings,sizeof(strings)));
+  struct vex_elf_verdaux da = { .name=20, .next=0 };
+  struct vex_elf_verdef df = { .version=1, .index=2, .count=1, .hash=0x4321, .aux=sizeof(df), .next=0 };
+  uint8_t def[sizeof(df)+sizeof(da)];
+  memcpy(def,&df,sizeof(df)); memcpy(def+sizeof(df),&da,sizeof(da));
+  assert(vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
+  df.index=1; memcpy(def,&df,sizeof(df));
+  assert(!vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
+  uint16_t vs[]={0,1,2,(uint16_t)(0x8000u|2u)};
+  assert(vex_elf_validate_versym(vs,sizeof(vs),4));
+  assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,4));
+  assert(!vex_elf_validate_versym(NULL,0,1));
+  puts("test_elf_version: all tests passed"); return 0;
+}
