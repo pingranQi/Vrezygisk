@@ -30,6 +30,20 @@ static inline bool vex_elf_section_table_valid(
       (uint64_t)count * (uint64_t)expected_entry_size);
 }
 
+/* Validate hash-table index domains before exposing chain pointers. */
+static inline bool vex_elf_sysv_hash_dynsym_valid(uint32_t nbucket,
+                                                   uint32_t nchain,
+                                                   size_t dynsym_count) {
+  return nbucket != 0 && (uint64_t)nchain == (uint64_t)dynsym_count;
+}
+
+static inline bool vex_elf_gnu_hash_chain_valid(uint32_t symoffset,
+                                                size_t chain_count,
+                                                size_t dynsym_count) {
+  return (size_t)symoffset <= dynsym_count &&
+         chain_count >= dynsym_count - (size_t)symoffset;
+}
+
 static inline bool vex_elf_program_table_valid(
     uint64_t file_size, uint64_t offset, uint16_t count, uint16_t entry_size,
     size_t expected_entry_size) {
