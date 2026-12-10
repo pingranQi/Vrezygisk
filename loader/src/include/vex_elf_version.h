@@ -30,7 +30,7 @@ static inline bool vex_elf_validate_verdef(const void *data, size_t size, size_t
   for (size_t i = 0; i < count; ++i) {
     if (off > size || sizeof(struct vex_elf_verdef) > size - off) return false;
     struct vex_elf_verdef v; memcpy(&v, b + off, sizeof(v));
-    if (v.version != 1 || v.index < 2 || v.count == 0 ||
+    if (v.version != 1 || v.index == 0 || (v.index == 1 && (v.flags & 1u) == 0) || v.count == 0 ||
         v.aux < sizeof(v) || v.aux > size - off) return false;
     size_t ao = off + v.aux;
     for (uint16_t j = 0; j < v.count; ++j) {
