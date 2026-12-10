@@ -2,6 +2,8 @@
 #define ELF_UTIL_H
 
 #include <link.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 #define SHT_GNU_HASH 0x6ffffff6
@@ -53,6 +55,9 @@ void ElfImg_destroy(ElfImg *img);
 ElfImg *ElfImg_create(const char *elf, void *base);
 
 ElfW(Addr) getSymbOffset(ElfImg *img, const char *name, unsigned char *sym_type);
+
+/* ELF64-only PLT/GOT relocation lookup; returns false on 32-bit builds. */
+bool getGotOffset(const char *elf, const char *symbol, uint64_t *bias, uint64_t *got_offset);
 
 ElfW(Addr) getSymbAddress(ElfImg *img, const char *name);
 
