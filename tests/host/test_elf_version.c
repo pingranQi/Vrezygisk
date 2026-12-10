@@ -37,6 +37,10 @@ int main(void) {
   assert(!vex_elf_validate_versym(&reserved_versym,sizeof(reserved_versym),1));
   assert(!vex_elf_versym_index(&reserved_versym,sizeof(reserved_versym),1,0,
                                &version_index,&hidden));
+  uint16_t hidden_global=0x8001u;
+  assert(!vex_elf_validate_versym(&hidden_global,sizeof(hidden_global),1));
+  assert(!vex_elf_versym_index(&hidden_global,sizeof(hidden_global),1,0,
+                               &version_index,&hidden));
   assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,5));
   assert(!vex_elf_validate_versym(NULL,0,1));
 
