@@ -33,7 +33,7 @@ Vrezygisk 当前实现并不落后于 VexZygisk：它有 fork 等价的 maps sna
 - PT_LOAD 数量超过固定权限表容量时明确失败，不再静默跳过权限收尾，避免段保持 RW。
 - 保留 Vrezygisk 自身的 32-bit `mmap2` offset 处理、符号解析和依赖库路径匹配，不引入 Vex 的 ELF64-only cache。
 
-待 CI 验证构建；设备侧仍需验证 constructor 执行和异常恢复。
+CI 已通过 KSU/APatch flavor 的 NDK 构建和 ZIP 布局检查；设备侧仍需验证 constructor 执行和异常恢复。
 
 ## 未移植及原因
 
@@ -64,10 +64,11 @@ VexZygisk 的 revert-only 路径在被隐藏进程自己的 mount namespace 中�
 
 ## 验证状态
 
-- 已加入宿主测试入口：`tests/host/run.sh`。
-- 本次执行环境无法解析 GitHub 主机名，未能 clone 分支并实际运行 host tests。
-- GitHub Actions 未产生该分支的 workflow run；未创建 PR，也未触发 PR-only CI。
-- 尚未执行 NDK arm64-v8a/armeabi-v7a 完整构建，也未做设备端 mount namespace/SELinux 验证。
+- `tests/host/run.sh` 已纳入 CI；Host memory regression tests：PASS。
+- GitHub Actions run `48531840219`，commit `a1fe0e7`：KSU / APatch 均 PASS。
+- NDK 30.0.16248370 flavor build、ZIP layout、Release / Debug artifact upload：PASS。
+- 当前 CI ZIP 布局目标为 arm64-v8a；没有据此宣称 armeabi-v7a 设备兼容性。
+- 尚未做真机 mount namespace、SELinux denial、远程 constructor 故障注入和 boot-loop 回滚验证。
 
 ## License
 
