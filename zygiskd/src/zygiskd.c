@@ -470,15 +470,19 @@ void zygiskd_start(char *restrict argv[]) {
           first_process = false;
         }
 
-        if (uid_is_manager(uid)) {
+        enum uid_manager_state manager = uid_is_manager(uid);
+        if (manager == UID_MANAGER_YES) {
           flags |= PROCESS_IS_MANAGER;
-        } else {
+        } else if (manager == UID_MANAGER_NO) {
           if (uid_granted_root(uid)) {
             flags |= PROCESS_GRANTED_ROOT;
           }
           if (uid_should_umount(uid, (const char *const)process)) {
             flags |= PROCESS_ON_DENYLIST;
           }
+        } else {
+          /* UNKNOWN must not fall into denylist evaluation or namespace revert. */
+          LOGW("Could not classify uid %u as manager; leaving it unclassified.", uid);
         }
 
         switch (impl.impl) {
