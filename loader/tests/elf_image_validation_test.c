@@ -261,6 +261,20 @@ int main(void) {
   /* No RELRO is valid. */
   init_image(&eh, phdr);
   failures += expect("4K: no RELRO", validate(&eh, phdr, 0x1000), 1);
+
+  /* PT_DYNAMIC must refer to the same bytes as its containing PT_LOAD. */
+  init_image(&eh, phdr);
+  phdr[1].p_offset += 0x10;
+  failures += expect("4K: reject PT_DYNAMIC file/vaddr mismatch",
+      validate(&eh, phdr, 0x1000), 0);
+
+  init_image(&eh, phdr);
+  phdr[1].p_offset = 0x6ff8;
+  phdr[1].p_vaddr = 0x6ff8;
+  phdr[1].p_filesz = 2 * sizeof(ElfW(Dyn));
+  phdr[1].p_memsz = phdr[1].p_filesz;
+  failures += expect("4K: reject PT_DYNAMIC outside file-backed PT_LOAD",
+      validate(&eh, phdr, 0x1000), 0);
  
   /* TLS requires a module registration path this mapper does not implement. */
   init_image(&eh, phdr);
