@@ -15,6 +15,11 @@ CFLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer"
   "$ROOT_DIR/tests/host/test_vexcore.c" -o "$TMP_DIR/test_vexcore"
 "$TMP_DIR/test_vexcore"
 
+# P0: parser fixtures for mountinfo tokenization and escaped paths.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
+  "$ROOT_DIR/tests/host/test_mountinfo_parser.c" -o "$TMP_DIR/test_mountinfo_parser"
+"$TMP_DIR/test_mountinfo_parser"
+
 build_and_run() {
   name=$1
   shift
