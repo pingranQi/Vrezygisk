@@ -483,7 +483,8 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
   if (dynsym_shdr && dynsym_shdr->sh_entsize == sizeof(ElfW(Sym)) &&
       dynsym_shdr->sh_size % sizeof(ElfW(Sym)) == 0) {
     size_t dynsym_count = (size_t)(dynsym_shdr->sh_size / sizeof(ElfW(Sym)));
-    if (img->chain_ && (size_t)img->nchain_ != dynsym_count) {
+    if (img->chain_ &&
+        !vex_elf_sysv_hash_dynsym_valid(img->nbucket_, img->nchain_, dynsym_count)) {
       LOGW("SysV hash nchain does not match dynsym count in %s; disabling SysV hash", elf);
       img->nbucket_ = 0;
       img->nchain_ = 0;
@@ -491,8 +492,8 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       img->chain_ = NULL;
     }
     if (img->gnu_chain_ &&
-        (img->gnu_symndx_ > dynsym_count ||
-         img->gnu_chain_count_ < dynsym_count - img->gnu_symndx_)) {
+        !vex_elf_gnu_hash_chain_valid(img->gnu_symndx_,
+                                      img->gnu_chain_count_, dynsym_count)) {
       LOGW("GNU hash chain is shorter than dynsym index range in %s; disabling GNU hash", elf);
       img->gnu_nbucket_ = 0;
       img->gnu_bloom_size_ = 0;
@@ -666,7 +667,9 @@ static ElfW(Addr) GnuLookupLegacy(ElfImg *restrict img, const char *name, uint32
   }
 
   uint32_t sym_index = img->gnu_bucket_[hash % img->gnu_nbucket_];
-  if (sym_index < img->gnu_symndx_) {
+  ElfW(Word) dynsym_count = img->dynsym->sh_size / img->dynsym->sh_entsize;
+  if (sym_index < img->gnu_symndx_ || sym_index >= dynsym_count ||
+      (size_t)(sym_index - img->gnu_symndx_) >= img->gnu_chain_count_) {
     LOGW("Symbol %s hash %u maps to bucket %u index %u (below gnu_symndx %u), not exported?", name, hash, hash % img->gnu_nbucket_, sym_index, img->gnu_symndx_);
 
     return 0;
@@ -674,13 +677,6 @@ static ElfW(Addr) GnuLookupLegacy(ElfImg *restrict img, const char *name, uint32
 
   char *strings = (char *)img->strtab_start;
   uint32_t chain_val = img->gnu_chain_[sym_index - img->gnu_symndx_];
-
-  ElfW(Word) dynsym_count = img->dynsym->sh_size / img->dynsym->sh_entsize;
-  if (sym_index >= dynsym_count) {
-    LOGE("Symbol index %u out of bounds", sym_index);
-
-    return 0;
-  }
 
   ElfW(Sym) *sym = img->dynsym_start + sym_index;
 
@@ -706,6 +702,10 @@ static ElfW(Addr) GnuLookupLegacy(ElfImg *restrict img, const char *name, uint32
       return 0;
     }
 
+    if ((size_t)(sym_index - img->gnu_symndx_) >= img->gnu_chain_count_) {
+      LOGE("GNU hash chain index %u exceeds validated chain capacity", sym_index);
+      return 0;
+    }
     chain_val = img->gnu_chain_[sym_index - img->gnu_symndx_];
     sym = img->dynsym_start + sym_index;
 
@@ -732,8 +732,15 @@ static ElfW(Addr) ElfLookupLegacy(ElfImg *restrict img, const char *restrict nam
 
   char *strings = (char *)img->strtab_start;
 
-  for (size_t n = img->bucket_[hash % img->nbucket_]; n != STN_UNDEF; n = img->chain_[n]) {
+  size_t n = img->bucket_[hash % img->nbucket_];
+  size_t dynsym_count = img->dynsym->sh_size / img->dynsym->sh_entsize;
+  for (size_t walked = 0; n != STN_UNDEF && walked < img->nchain_; ++walked) {
+    if (n >= dynsym_count || n >= img->nchain_) return 0;
     ElfW(Sym) *sym = img->dynsym_start + n;
+    if (sym->st_name >= img->strtab->sh_size ||
+        memchr(strings + sym->st_name, '\0',
+               img->strtab->sh_size - sym->st_name) == NULL)
+      return 0;
 
     if (strcmp(name, strings + sym->st_name) == 0 && sym->st_shndx != SHN_UNDEF) {
       unsigned int type = ELF_ST_TYPE(sym->st_info);
@@ -741,6 +748,10 @@ static ElfW(Addr) ElfLookupLegacy(ElfImg *restrict img, const char *restrict nam
 
       return sym->st_value;
     }
+    size_t next = img->chain_[n];
+    if (next != STN_UNDEF && (next >= dynsym_count || next >= img->nchain_))
+      return 0;
+    n = next;
   }
 
   return 0;
