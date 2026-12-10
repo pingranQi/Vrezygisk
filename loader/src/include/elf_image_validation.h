@@ -134,15 +134,20 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
     }
 
     /*
-     * PT_GNU_RELRO must be contained by a writable PT_LOAD after page rounding.
-     * The mapper applies mprotect to whole pages, not byte-granular ranges.
+     * PT_GNU_RELRO is protected at kernel page granularity. It must be
+     * byte-contained in one writable PT_LOAD, and rounding its end upward
+     * must not make following writable data read-only.
      */
     if (p->p_type == PT_GNU_RELRO && p->p_memsz != 0) {
-      uint64_t relro_begin = 0, relro_end = 0;
-      if (!vex_elf_page_range_u64((uint64_t)p->p_vaddr,
+      uint64_t relro_end = 0;
+      uint64_t relro_begin_page = 0, relro_end_page = 0;
+      if (vex_elf_add_overflow_u64((uint64_t)p->p_vaddr,
+                                  (uint64_t)p->p_memsz, &relro_end) ||
+          relro_end > address_max ||
+          !vex_elf_page_range_u64((uint64_t)p->p_vaddr,
                                   (uint64_t)p->p_memsz,
                                   (uint64_t)page_size,
-                                  &relro_begin, &relro_end))
+                                  &relro_begin_page, &relro_end_page))
         return false;
 
       bool covered_by_writable_load = false;
@@ -152,16 +157,35 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
             (load->p_flags & PF_W) == 0)
           continue;
 
-        uint64_t load_begin = 0, load_end = 0;
-        if (!vex_elf_page_range_u64((uint64_t)load->p_vaddr,
+        uint64_t load_end = 0;
+        uint64_t load_begin_page = 0, load_end_page = 0;
+        if (vex_elf_add_overflow_u64((uint64_t)load->p_vaddr,
+                                    (uint64_t)load->p_memsz, &load_end) ||
+            !vex_elf_page_range_u64((uint64_t)load->p_vaddr,
                                     (uint64_t)load->p_memsz,
                                     (uint64_t)page_size,
-                                    &load_begin, &load_end))
+                                    &load_begin_page, &load_end_page))
           return false;
-        if (relro_begin >= load_begin && relro_end <= load_end) {
-          covered_by_writable_load = true;
-          break;
-        }
+
+        /* Byte-level containment: don't accept a neighboring segment's padding. */
+        if ((uint64_t)p->p_vaddr < (uint64_t)load->p_vaddr ||
+            relro_end > load_end)
+          continue;
+
+        /* Page-level containment is required by the later mprotect call. */
+        if (relro_begin_page < load_begin_page || relro_end_page > load_end_page)
+          return false;
+
+        /*
+         * If writable bytes follow RELRO in the same PT_LOAD, its end must
+         * be page-aligned. Otherwise mprotect would freeze those bytes too.
+         * If RELRO ends exactly at PT_LOAD end, the final partial page is safe.
+         */
+        if ((relro_end % (uint64_t)page_size) != 0 && relro_end != load_end)
+          return false;
+
+        covered_by_writable_load = true;
+        break;
       }
       if (!covered_by_writable_load) return false;
     }
