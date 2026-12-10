@@ -82,6 +82,10 @@ void *entry_thread(void *arg) {
 
 /* WARNING: Dynamic memory based */
 void companion_entry(int fd) {
+  /* Ignore SIGPIPE before the initial handshake as well as per-request writes. */
+  struct sigaction sa = { .sa_handler = SIG_IGN };
+  sigaction(SIGPIPE, &sa, NULL);
+
   LOGI("New companion entry.\n - Client fd: %d\n", fd);
 
   char name[256 + 1];
@@ -120,9 +124,6 @@ void companion_entry(int fd) {
     ASSURE_SIZE_WRITE("ZygiskdCompanion", "module_entry", ret, sizeof(uint8_t), goto cleanup);
   }
 
-  struct sigaction sa = { .sa_handler = SIG_IGN };
-  sigaction(SIGPIPE, &sa, NULL);
-
   while (1) {
     if (!check_unix_socket(fd, true)) {
       LOGE("Something went wrong in companion. Bye!");
@@ -143,7 +144,8 @@ void companion_entry(int fd) {
 
       close(client_fd);
 
-      break;
+      /* A single request allocation failure must not kill the companion. */
+      continue;
     }
 
     args->fd = client_fd;
@@ -158,7 +160,8 @@ void companion_entry(int fd) {
       free(args);
       close(client_fd);
 
-      break;
+      /* A disconnected requester is isolated to this hand-off. */
+      continue;
     }
 
     pthread_t thread;
@@ -168,7 +171,7 @@ void companion_entry(int fd) {
       close(client_fd);
       free(args);
 
-      break;
+      continue;
     }
 
     pthread_detach(thread);
