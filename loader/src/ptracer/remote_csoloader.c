@@ -824,7 +824,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
 
   /* Version tables have no byte-size tags; bound them by their PT_LOAD tail. */
   if (seen_verneed != seen_verneed_count || seen_verdef != seen_verdef_count ||
-      (seen_verneed && !seen_versym) ||
+      ((seen_verneed || seen_verdef) && !seen_versym) ||
       (seen_versym && versym_vaddr == 0) ||
       (seen_verneed && (verneed_vaddr == 0 || verneed_count == 0 ||
                         verneed_count > VEX_ELF_VERSION_MAX_COUNT)) ||
