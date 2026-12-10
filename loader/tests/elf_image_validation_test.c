@@ -65,6 +65,8 @@ int main(void) {
   int failures = 0;
 
   /* GNU version metadata: hashes, version indices and DT_NEEDED association. */
+  failures += expect("ELF version hash: known value",
+      vex_elf_version_hash("VER_1") == 5941281u, 1);
   const char verneed_strings[] = "libfoo.so\0VER_1\0";
   const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
   struct vex_elf_verneed vn = {
