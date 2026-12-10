@@ -20,9 +20,17 @@
 
 Vrezygisk 当前实现并不落后于 VexZygisk：它有 fork 等价的 maps snapshot、以 dev/inode 识别 loader 映射、区分自身模块目录与第三方模块映射，并有可执行 memfd 的回退处理。VexZygisk 的 `path_is/strip_deleted_suffix` 逻辑值得参考，但整体替换会丢失目标仓库现有的身份判定和快照路径。因此保留现有文件。
 
-### 模块映射与 loader（暂不替换）
+### 模块映射与 loader（函数级移植）
 
-VexZygisk 的 `remote_csoloader.c` 增加了更多映射生命周期和清理处理，并与它的 `elf_util`、CSOLoader 接口及 loader 生命周期配套。当前 Vrezygisk 的远程加载器是独立实现；逐文件覆盖会形成跨文件 API 混用。后续应按函数级差异移植，并补充远程映射失败注入测试，不做整文件替换。
+不整文件替换 `remote_csoloader.c`：Vex 的 `ElfImg` 依赖和 needed-library cache 与 Vrezygisk 现有 `find_func_addr` / `needed_paths` 接口不兼容。
+
+已移植 Vex loader 的 ELF constructor 生命周期：
+- 解析 `DT_INIT`、`DT_INIT_ARRAY`、`DT_INIT_ARRAYSZ`。
+- 在 relocation 完成且 PT_LOAD 最终权限设置后，按顺序执行 `DT_INIT` 和 `DT_INIT_ARRAY`。
+- 限制 init array 最多执行 4096 项；每次远程调用后恢复 tracer 寄存器；构造函数异常时停止后续初始化并保留 loader 清理流程。
+- 保留 Vrezygisk 自身的 32-bit `mmap2` offset 处理、符号解析和依赖库路径匹配，不引入 Vex 的 ELF64-only cache。
+
+待 CI 验证构建；设备侧仍需验证 constructor 执行和异常恢复。
 
 ## 未移植及原因
 
