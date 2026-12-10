@@ -351,6 +351,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
                 hash_words <= (uint64_t)section_h->sh_size / sizeof(ElfW(Word))) {
               img->bucket_ = d_un + 2;
               img->chain_ = img->bucket_ + img->nbucket_;
+              img->nchain_ = d_un[1];
             } else {
               LOGW("Invalid SHT_HASH size or nbucket count in section %s", sname);
               img->nbucket_ = 0;
@@ -379,6 +380,15 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
               img->gnu_bloom_filter_ = (uintptr_t *)(d_buf + 4);
               img->gnu_bucket_ = (uint32_t *)(img->gnu_bloom_filter_ + img->gnu_bloom_size_);
               img->gnu_chain_ = img->gnu_bucket_ + img->gnu_nbucket_;
+              uint64_t chain_bytes = (uint64_t)section_h->sh_size - expected_min_size;
+              if (chain_bytes % sizeof(uint32_t) != 0) {
+                LOGW("GNU hash chain has a partial entry in section %s", sname);
+                img->gnu_nbucket_ = 0;
+                img->gnu_bloom_size_ = 0;
+                img->gnu_chain_count_ = 0;
+                break;
+              }
+              img->gnu_chain_count_ = (size_t)(chain_bytes / sizeof(uint32_t));
 
               uintptr_t chain_start_offset = (uintptr_t)img->gnu_chain_ - (uintptr_t)img->header;
               if (chain_start_offset < section_h->sh_offset || chain_start_offset >= section_h->sh_offset + section_h->sh_size) {
@@ -398,6 +408,32 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
           break;
         }
       }
+    }
+  }
+
+  /* Hash chains are indexed by dynsym indices; validate backing capacity
+   * before handing pointers to the lookup routines. Invalid hash metadata is
+   * disabled so the bounded linear dynsym fallback remains available. */
+  if (dynsym_shdr && dynsym_shdr->sh_entsize == sizeof(ElfW(Sym)) &&
+      dynsym_shdr->sh_size % sizeof(ElfW(Sym)) == 0) {
+    size_t dynsym_count = (size_t)(dynsym_shdr->sh_size / sizeof(ElfW(Sym)));
+    if (img->chain_ && (size_t)img->nchain_ != dynsym_count) {
+      LOGW("SysV hash nchain does not match dynsym count in %s; disabling SysV hash", elf);
+      img->nbucket_ = 0;
+      img->nchain_ = 0;
+      img->bucket_ = NULL;
+      img->chain_ = NULL;
+    }
+    if (img->gnu_chain_ &&
+        (img->gnu_symndx_ > dynsym_count ||
+         img->gnu_chain_count_ < dynsym_count - img->gnu_symndx_)) {
+      LOGW("GNU hash chain is shorter than dynsym index range in %s; disabling GNU hash", elf);
+      img->gnu_nbucket_ = 0;
+      img->gnu_bloom_size_ = 0;
+      img->gnu_bloom_filter_ = NULL;
+      img->gnu_bucket_ = NULL;
+      img->gnu_chain_ = NULL;
+      img->gnu_chain_count_ = 0;
     }
   }
 
