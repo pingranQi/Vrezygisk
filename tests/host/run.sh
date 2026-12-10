@@ -20,6 +20,11 @@ CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-poin
   "$ROOT_DIR/tests/host/test_elf_image_validation.c" -o "$TMP_DIR/test_elf_image_validation"
 "$TMP_DIR/test_elf_image_validation"
 
+# P1: bounded GNU ELF symbol-version metadata validation.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/loader/src/include" \
+  "$ROOT_DIR/tests/host/test_elf_version.c" -o "$TMP_DIR/test_elf_version"
+"$TMP_DIR/test_elf_version"
+
 # P1: checked Android APS2 SLEB128 packed relocation decoder.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/loader/src/include" \
   "$ROOT_DIR/tests/host/test_aps2_decoder.c" -o "$TMP_DIR/test_aps2_decoder"
