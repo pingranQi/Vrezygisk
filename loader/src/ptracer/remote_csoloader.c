@@ -52,6 +52,22 @@ static bool is_remote_syscall_err(long ret) {
   return ret < 0 && ret >= -4095;
 }
 
+/* Release a partially built remote image on every loader failure path. */
+static void cleanup_remote_mapping(int pid, struct user_regs_struct *regs,
+                                   uintptr_t syscall_gadget, uintptr_t remote_base,
+                                   size_t map_size, long remote_fd) {
+  long args[2];
+  if (remote_fd >= 0) {
+    args[0] = remote_fd;
+    remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+  }
+  if (remote_base != 0) {
+    args[0] = (long)remote_base;
+    args[1] = (long)map_size;
+    remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+  }
+}
+
 static long remote_mmap_offset_arg(off_t file_offset, size_t page_size) {
   /* INFO: mmap2 needs the offset in page units, unlike mmap */
   #ifdef __LP64__
@@ -961,9 +977,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           LOGE("remote mmap writable file-backed segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -978,6 +992,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
             LOGE("Failed to zero tail for phdr %d", i);
 
             if (zeros) free(zeros);
+            cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
             free(phdr);
             close(fd);
 
@@ -1002,9 +1017,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           LOGE("remote mmap bss segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -1032,9 +1045,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           LOGE("remote mmap file-backed segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -1056,9 +1067,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           LOGE("remote mmap bss segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -1074,23 +1083,30 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     if (phdr[i].p_flags & PF_W) prot |= PROT_WRITE;
     if (phdr[i].p_flags & PF_X) prot |= PROT_EXEC;
 
-    if (segs_count < (sizeof(segs) / sizeof(segs[0]))) {
-      segs[segs_count].addr = seg_page;
-      segs[segs_count].len = seg_page_len;
-      segs[segs_count].final_prot = prot;
-      segs_count++;
+    if (segs_count >= (sizeof(segs) / sizeof(segs[0]))) {
+      LOGE("Too many PT_LOAD segments (over %zu)", sizeof(segs) / sizeof(segs[0]));
+      cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+      free(phdr);
+      close(fd);
+      return false;
     }
+
+    segs[segs_count].addr = seg_page;
+    segs[segs_count].len = seg_page_len;
+    segs[segs_count].final_prot = prot;
+    segs_count++;
   }
 
 
   args[0] = remote_fd;
-
   remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+  remote_fd = -1;
 
   struct elf_dyn_info dinfo;
   if (!elf_load_dyn_info(fd, &eh, phdr, &dinfo)) {
     LOGE("Failed to load ELF dynamic info");
 
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
     free(phdr);
     close(fd);
 
@@ -1103,6 +1119,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     if (!needed_paths) {
       LOGE("Failed to allocate memory for needed paths");
 
+      cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
       elf_dyn_info_destroy(&dinfo);
       free(phdr);
       close(fd);
@@ -1124,6 +1141,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   if (!apply_relocations(pid, fd, &dinfo, local_map, remote_map, needed_paths, load_bias)) {
     LOGE("Failed to apply relocations");
 
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
     free((void *)needed_paths);
     elf_dyn_info_destroy(&dinfo);
     free(phdr);
@@ -1144,10 +1162,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       LOGE("Failed to set final protections for segment at %p: %ld", (void *)segs[i].addr, mp_ret);
 
 
-      args[0] = (long)remote_base;
-      args[1] = (long)map_size;
-
-      remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+      cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
 
       free((void *)needed_paths);
       elf_dyn_info_destroy(&dinfo);
@@ -1165,6 +1180,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   if (!find_dynsym_value(fd, &dinfo, "entry", &entry_value)) {
     LOGE("Failed to resolve entry from ELF dynsym");
 
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
     free((void *)needed_paths);
     elf_dyn_info_destroy(&dinfo);
     free(phdr);
