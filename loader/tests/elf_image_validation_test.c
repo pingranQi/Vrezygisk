@@ -133,6 +133,18 @@ int main(void) {
   failures += expect("VERNEED: valid hash and needed library",
       vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings), needed_offsets, 1), 1);
+  vna.flags = 4u; /* VER_FLG_INFO: informational requirement */
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
+  failures += expect("VERNEED: accept VER_FLG_INFO",
+      vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings)), 1);
+  vna.flags = 8u;
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
+  failures += expect("VERNEED: reject unknown requirement flags",
+      vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings)), 0);
+  vna.flags = 0;
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
   const size_t duplicate_needed_offsets[] = {duplicate_needed_offset};
   failures += expect("VERNEED: match duplicate DT_NEEDED string by name",
       vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
