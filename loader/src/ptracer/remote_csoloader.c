@@ -557,9 +557,6 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       goto cleanup;
     }
     off_t buckets_off = hash_prefix_off + (off_t)sizeof(header) + (off_t)bloom_bytes;
-      LOGE("DT_GNU_HASH bucket array is out of bounds");
-      goto cleanup;
-    }
 
     uint32_t max_bucket = 0;
     for (uint32_t b = 0; b < nbuckets; ++b) {
