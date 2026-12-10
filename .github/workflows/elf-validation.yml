@@ -6,6 +6,8 @@ on:
     paths:
       - "loader/src/include/elf_image_validation.h"
       - "loader/src/include/vex_elf_version.h"
+      - "loader/src/include/vex_elf_file_bounds.h"
+      - "loader/src/common/elf_util.c"
       - "loader/src/ptracer/remote_csoloader.c"
       - "loader/tests/**"
       - ".github/workflows/elf-validation.yml"
