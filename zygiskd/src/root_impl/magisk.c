@@ -89,7 +89,7 @@ bool magisk_uid_should_umount(const char *const process) {
 }
 
 enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
-  const char *const argv[] = { "magisk", "--sqlite", "select value from strings where key=\\"requester\\" limit 1", NULL };
+  const char *const argv[] = { "magisk", "--sqlite", "select value from strings where key=\"requester\" limit 1", NULL };
 
   char output[128];
   if (!exec_command(output, sizeof(output), (const char *)path_to_magisk, argv)) {
@@ -98,7 +98,7 @@ enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
   }
 
   char pkg[NAME_MAX + 1] = "com.topjohnwu.magisk";
-  if (output[0] != '\\0')
+  if (output[0] != '\0')
     snprintf(pkg, sizeof(pkg), "%s", output + strlen("value="));
 
   uid_t manager_uid = uid_from_pkg(pkg);
