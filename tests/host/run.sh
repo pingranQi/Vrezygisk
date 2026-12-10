@@ -20,6 +20,11 @@ CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-poin
   "$ROOT_DIR/tests/host/test_elf_image_validation.c" -o "$TMP_DIR/test_elf_image_validation"
 "$TMP_DIR/test_elf_image_validation"
 
+# P1: bounded ELF RELR bitmap decoder (32-bit and 64-bit words).
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/loader/src/include" \
+  "$ROOT_DIR/tests/host/test_relr_decoder.c" -o "$TMP_DIR/test_relr_decoder"
+"$TMP_DIR/test_relr_decoder"
+
 # P0: parser fixtures for mountinfo tokenization and escaped paths.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
   "$ROOT_DIR/tests/host/test_mountinfo_parser.c" -o "$TMP_DIR/test_mountinfo_parser"
