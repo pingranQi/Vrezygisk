@@ -4,6 +4,7 @@
  * Host-side regression tests for checked ELF layout and GNU_RELRO validation.
  */
 #include "elf_image_validation.h"
+#include "vex_elf_version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,59 @@ static int expect(const char *name, int actual, int expected) {
 
 int main(void) {
   int failures = 0;
+
+  /* GNU version metadata: hashes, version indices and DT_NEEDED association. */
+  const char verneed_strings[] = "libfoo.so\\0VER_1\\0";
+  const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
+  struct vex_elf_verneed vn = {
+    .version = 1, .count = 1, .file = 0,
+    .aux = sizeof(struct vex_elf_verneed), .next = 0
+  };
+  struct vex_elf_vernaux vna = {
+    .hash = 0, .flags = 0, .other = 2,
+    .name = version_name_offset, .next = 0
+  };
+  vna.hash = vex_elf_version_hash(verneed_strings + version_name_offset);
+  uint8_t verneed_blob[sizeof(vn) + sizeof(vna)];
+  memcpy(verneed_blob, &vn, sizeof(vn));
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
+  const size_t needed_offsets[] = {0};
+  failures += expect("VERNEED: valid hash and needed library",
+      vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings), needed_offsets, 1), 1);
+  failures += expect("VERNEED: reject non-DT_NEEDED vn_file",
+      vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings), needed_offsets, 0), 0);
+  vna.hash ^= 1u;
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
+  failures += expect("VERNEED: reject mismatched version hash",
+      vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings)), 0);
+  vna.hash = vex_elf_version_hash(verneed_strings + version_name_offset);
+  vna.other = 0x7f02u;
+  memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
+  failures += expect("VERNEED: reject reserved version index",
+      vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings)), 0);
+
+  const char verdef_strings[] = "VER_1\\0";
+  struct vex_elf_verdef vd = {
+    .version = 1, .flags = 0, .index = 2, .count = 1,
+    .hash = 0, .aux = sizeof(struct vex_elf_verdef), .next = 0
+  };
+  struct vex_elf_verdaux vda = {.name = 0, .next = 0};
+  vd.hash = vex_elf_version_hash(verdef_strings);
+  uint8_t verdef_blob[sizeof(vd) + sizeof(vda)];
+  memcpy(verdef_blob, &vd, sizeof(vd));
+  memcpy(verdef_blob + sizeof(vd), &vda, sizeof(vda));
+  failures += expect("VERDEF: valid primary-name hash",
+      vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings)), 1);
+  vd.flags = 1u;
+  memcpy(verdef_blob, &vd, sizeof(vd));
+  failures += expect("VERDEF: reject BASE flag on non-base index",
+      vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings)), 0);
   failures += expect("GNU hash: empty bucket", vex_elf_gnu_hash_bucket_valid(0, 7), 1);
   failures += expect("GNU hash: first hashed symbol", vex_elf_gnu_hash_bucket_valid(7, 7), 1);
   failures += expect("GNU hash: later hashed symbol", vex_elf_gnu_hash_bucket_valid(11, 7), 1);
