@@ -288,6 +288,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   ElfW(Addr) symtab_vaddr = 0;
   ElfW(Addr) strtab_vaddr = 0;
   ElfW(Addr) gnu_hash_vaddr = 0;
+  ElfW(Addr) sysv_hash_vaddr = 0;
   ElfW(Addr) rel_vaddr = 0;
   ElfW(Addr) rela_vaddr = 0;
   ElfW(Addr) jmprel_vaddr = 0;
@@ -343,6 +344,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       case DT_ANDROID_RELA: android_rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_ANDROID_RELASZ: android_rela_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_GNU_HASH:  gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_HASH:      sysv_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_INIT:      out->init_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_INIT_ARRAY: out->init_array_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_INIT_ARRAYSZ: out->init_array_sz = (size_t)dyn[i].d_un.d_val; break;
@@ -375,8 +377,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   /* INFO: Convert virtual addresses to file offsets */
-  if (!vaddr_range_to_offset(phdr, eh->e_phnum, symtab_vaddr, sizeof(ElfW(Sym)), &out->symtab_off) ||
-      !vaddr_range_to_offset(phdr, eh->e_phnum, strtab_vaddr, strsz, &out->strtab_off)) {
+  if (!vaddr_range_to_offset(phdr, eh->e_phnum, strtab_vaddr, strsz, &out->strtab_off)) {
     LOGE("Failed vaddr_to_offset for symtab/strtab");
 
     goto cleanup;
@@ -449,57 +450,115 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   out->needed_str_offsets = needed_str_offsets;
 
   out->nsyms = 0;
-
   if (gnu_hash_vaddr) {
-    off_t gnu_hash_off = 0;
+    uint32_t header[4];
+    off_t hash_off = 0;
+    if (!vaddr_range_to_offset(phdr, eh->e_phnum, gnu_hash_vaddr,
+                               sizeof(header), &hash_off) ||
+        !read_loop_offset(fd, header, sizeof(header), hash_off)) {
+      LOGE("Invalid DT_GNU_HASH header");
+      goto cleanup;
+    }
 
-    if (vaddr_to_offset(phdr, eh->e_phnum, gnu_hash_vaddr, &gnu_hash_off)) {
-      uint32_t header[4];
+    uint32_t nbuckets = header[0];
+    uint32_t symoffset = header[1];
+    uint32_t bloom_size = header[2];
+    if (nbuckets == 0 || bloom_size == 0 ||
+        nbuckets > 1048576u || bloom_size > 1048576u ||
+        symoffset > 1048576u) {
+      LOGE("DT_GNU_HASH dimensions exceed supported bounds");
+      goto cleanup;
+    }
 
-      if (read_loop_offset(fd, header, sizeof(header), gnu_hash_off)) {
-        uint32_t nbuckets = header[0];
-        uint32_t symoffset = header[1];
-        uint32_t bloom_size = header[2];
+    uint64_t bloom_bytes = (uint64_t)bloom_size * sizeof(ElfW(Addr));
+    uint64_t bucket_bytes = (uint64_t)nbuckets * sizeof(uint32_t);
+    uint64_t buckets_vaddr_u64 = (uint64_t)gnu_hash_vaddr + sizeof(header) + bloom_bytes;
+    uint64_t chains_vaddr_u64 = buckets_vaddr_u64 + bucket_bytes;
+    if (buckets_vaddr_u64 > UINTPTR_MAX || chains_vaddr_u64 > UINTPTR_MAX) {
+      LOGE("DT_GNU_HASH address overflow");
+      goto cleanup;
+    }
 
-        /* INFO: Calculate offset to buckets array (after bloom filter) */
-        size_t bloom_words = bloom_size * sizeof(ElfW(Addr));
-        off_t buckets_off = gnu_hash_off + 16 + (off_t)bloom_words;
+    off_t buckets_off = 0;
+    if (!vaddr_range_to_offset(phdr, eh->e_phnum, (ElfW(Addr))buckets_vaddr_u64,
+                               (size_t)bucket_bytes, &buckets_off)) {
+      LOGE("DT_GNU_HASH bucket array is out of bounds");
+      goto cleanup;
+    }
 
-        /* INFO: Find max bucket value to determine highest symbol index */
-        uint32_t max_bucket = 0;
+    uint32_t max_bucket = 0;
+    for (uint32_t b = 0; b < nbuckets; ++b) {
+      uint32_t bucket = 0;
+      if (!read_loop_offset(fd, &bucket, sizeof(bucket),
+                            buckets_off + (off_t)(b * sizeof(uint32_t)))) {
+        LOGE("Failed to read DT_GNU_HASH bucket %u", b);
+        goto cleanup;
+      }
+      if (bucket > max_bucket) max_bucket = bucket;
+    }
 
-        for (uint32_t b = 0; b < nbuckets; b++) {
-          uint32_t bucket_val;
-
-          if (!read_loop_offset(fd, &bucket_val, sizeof(bucket_val), buckets_off + (off_t)(b * 4)))
-            break;
-
-          if (bucket_val > max_bucket) max_bucket = bucket_val;
+    if (max_bucket < symoffset) {
+      out->nsyms = symoffset;
+    } else {
+      uint32_t chain_index = max_bucket - symoffset;
+      bool chain_terminated = false;
+      for (uint32_t walked = 0; walked < 1048576u; ++walked, ++chain_index) {
+        uint64_t chain_addr = chains_vaddr_u64 +
+                              (uint64_t)chain_index * sizeof(uint32_t);
+        if (chain_addr > UINTPTR_MAX) break;
+        off_t chain_off = 0;
+        uint32_t chain = 0;
+        if (!vaddr_range_to_offset(phdr, eh->e_phnum, (ElfW(Addr))chain_addr,
+                                   sizeof(chain), &chain_off) ||
+            !read_loop_offset(fd, &chain, sizeof(chain), chain_off)) {
+          LOGE("DT_GNU_HASH chain is unterminated or out of bounds");
+          goto cleanup;
         }
-
-        if (max_bucket >= symoffset) {
-          /* INFO: Walk chain from max_bucket to find last symbol */
-          off_t chains_off = buckets_off + (off_t)(nbuckets * 4);
-          uint32_t chain_idx = max_bucket - symoffset;
-          uint32_t chain_val;
-
-          while (read_loop_offset(fd, &chain_val, sizeof(chain_val), chains_off + (off_t)(chain_idx * 4))) {
-            if (chain_val & 1) {
-              out->nsyms = max_bucket + 1;
-
-              break;
-            }
-
-            max_bucket++;
-            chain_idx++;
-          }
-
-          if (!out->nsyms) out->nsyms = max_bucket + 1;
-        } else {
-          out->nsyms = symoffset;
+        if (chain & 1u) {
+          out->nsyms = max_bucket + 1u;
+          chain_terminated = true;
+          break;
         }
+        if (max_bucket == UINT32_MAX - 1u) break;
+        ++max_bucket;
+      }
+      if (!chain_terminated) {
+        LOGE("DT_GNU_HASH chain exceeds symbol limit");
+        goto cleanup;
       }
     }
+  } else if (sysv_hash_vaddr) {
+    uint32_t header[2];
+    off_t hash_off = 0;
+    if (!vaddr_range_to_offset(phdr, eh->e_phnum, sysv_hash_vaddr,
+                               sizeof(header), &hash_off) ||
+        !read_loop_offset(fd, header, sizeof(header), hash_off) ||
+        header[0] == 0 || header[0] > 1048576u ||
+        header[1] == 0 || header[1] > 1048576u) {
+      LOGE("Invalid DT_HASH header");
+      goto cleanup;
+    }
+    uint64_t table_bytes = sizeof(header) +
+        (uint64_t)(header[0] + (uint64_t)header[1]) * sizeof(uint32_t);
+    off_t ignored_hash_table = 0;
+    if (table_bytes > SIZE_MAX ||
+        !vaddr_range_to_offset(phdr, eh->e_phnum, sysv_hash_vaddr,
+                               (size_t)table_bytes, &ignored_hash_table)) {
+      LOGE("DT_HASH table exceeds file-backed PT_LOAD");
+      goto cleanup;
+    }
+    out->nsyms = header[1];
+  } else {
+    LOGE("Missing DT_GNU_HASH/DT_HASH; cannot bound DT_SYMTAB");
+    goto cleanup;
+  }
+
+  if (out->nsyms == 0 || out->nsyms > 1048576u ||
+      out->nsyms > SIZE_MAX / sizeof(ElfW(Sym)) ||
+      !vaddr_range_to_offset(phdr, eh->e_phnum, symtab_vaddr,
+                             out->nsyms * sizeof(ElfW(Sym)), &out->symtab_off)) {
+    LOGE("DT_SYMTAB exceeds its file-backed PT_LOAD range");
+    goto cleanup;
   }
 
   success = true;
