@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <elf.h>
@@ -20,6 +21,7 @@
 #define SYS_mmap LP_SELECT(__NR_mmap2, __NR_mmap)
 
 #include "socket_utils.h"
+#include "elf_image_validation.h"
 
 #ifndef DT_INIT
   #define DT_INIT 12
@@ -83,62 +85,51 @@ static long remote_mmap_offset_arg(off_t file_offset, size_t page_size) {
 static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
                                 ElfW(Phdr) **out_phdr, ElfW(Addr) *out_min_vaddr,
                                 size_t *out_map_size) {
-  if (!read_loop_offset(fd, eh, sizeof(*eh), 0)) {
-    LOGE("Failed to read ELF header");
-
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+    LOGE("Failed to stat ELF image");
     return false;
   }
 
-  if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0) {
-    LOGE("Invalid ELF magic");
+  if (!read_loop_offset(fd, eh, sizeof(*eh), 0)) {
+    LOGE("Failed to read ELF header");
+    return false;
+  }
 
+  /* Bound the program-header allocation before reading untrusted e_phnum/e_phoff. */
+  if (eh->e_phnum == 0 || eh->e_phnum > VEX_ELF_MAX_PHDRS ||
+      eh->e_phentsize != sizeof(ElfW(Phdr))) {
+    LOGE("Invalid ELF program-header dimensions");
     return false;
   }
 
   size_t phdr_sz = (size_t)eh->e_phnum * sizeof(ElfW(Phdr));
+  if (!vex_elf_range_u64((uint64_t)st.st_size, (uint64_t)eh->e_phoff,
+                         (uint64_t)phdr_sz)) {
+    LOGE("ELF program-header table exceeds file bounds");
+    return false;
+  }
+
   ElfW(Phdr) *phdr = (ElfW(Phdr) *)malloc(phdr_sz);
   if (!phdr) {
     LOGE("Failed to allocate memory for program headers");
-
     return false;
   }
 
   if (!read_loop_offset(fd, phdr, phdr_sz, (off_t)eh->e_phoff)) {
     LOGE("Failed to read program headers");
-
     free(phdr);
-
     return false;
   }
 
-  /* INFO: Find min/max vaddr across all PT_LOAD segments */
-  ElfW(Addr) lo = (ElfW(Addr))UINTPTR_MAX;
-  ElfW(Addr) hi = 0;
-
-  for (int i = 0; i < eh->e_phnum; i++) {
-    if (phdr[i].p_type != PT_LOAD) continue;
-    if (phdr[i].p_vaddr < lo) lo = phdr[i].p_vaddr;
-
-    ElfW(Addr) end = phdr[i].p_vaddr + phdr[i].p_memsz;
-    if (end > hi) hi = end;
-  }
-
-  if (hi <= lo) {
-    LOGE("Invalid PT_LOAD segments");
-
+  if (!vex_elf_validate_layout(eh, phdr, (uint64_t)st.st_size, page_size,
+                               out_min_vaddr, out_map_size)) {
+    LOGE("ELF image layout is malformed or unsupported");
     free(phdr);
-
     return false;
   }
 
-  /* INFO: Page-align the address range */
-  lo = (ElfW(Addr))page_start((uintptr_t)lo, page_size);
-  hi = (ElfW(Addr))page_end((uintptr_t)hi, page_size);
-
-  *out_min_vaddr = lo;
-  *out_map_size = (size_t)(hi - lo);
   *out_phdr = phdr;
-
   return true;
 }
 
@@ -911,6 +902,15 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     return false;
   }
   uintptr_t remote_base = (uintptr_t)remote_base_ret;
+
+  /* load_bias and every segment end must remain representable in the tracee. */
+  if (remote_base < (uintptr_t)min_vaddr || remote_base > UINTPTR_MAX - map_size) {
+    LOGE("remote mapping base cannot represent the ELF load bias/range");
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+    free(phdr);
+    close(fd);
+    return false;
+  }
 
 #ifdef __LP64__
   if (remote_base < min_addr) {
