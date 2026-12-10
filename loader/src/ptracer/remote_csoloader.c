@@ -956,10 +956,15 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
                         info->symtab_off + (off_t)(sym_idx * info->syment)))
     return false;
 
-  /* INFO: Defined symbol - use load_bias + value */
+  /* Defined symbols: SHN_ABS is not load-biased; unsupported reserved
+   * section indices (e.g. COMMON/XINDEX) must not become fake addresses. */
   if (sym.st_shndx != SHN_UNDEF) {
-    *out_addr = (uintptr_t)load_bias + (uintptr_t)sym.st_value;
-
+    if (!vex_elf_symbol_runtime_address((uint16_t)sym.st_shndx,
+                                       (uint64_t)sym.st_value,
+                                       load_bias, out_addr)) {
+      LOGE("Unsupported/overflowing dynsym section index %u", (unsigned)sym.st_shndx);
+      return false;
+    }
     return true;
   }
 
