@@ -189,7 +189,14 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     return NULL;
   }
 
-  img->size = st.st_size;
+  if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      (uintmax_t)st.st_size > (uintmax_t)SIZE_MAX) {
+    LOGE("ELF source is not a regular file or has an invalid size: %s", elf);
+    close(fd);
+    ElfImg_destroy(img);
+    return NULL;
+  }
+  img->size = (size_t)st.st_size;
 
   if (img->size <= sizeof(ElfW(Ehdr))) {
     LOGE("Invalid file size %zu for %s", img->size, elf);
@@ -253,16 +260,28 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
 
   ElfW(Shdr) *dynsym_shdr = NULL;
   ElfW(Shdr) *symtab_shdr = NULL;
+  ElfW(Shdr) *sysv_hash_shdr = NULL;
+  ElfW(Shdr) *gnu_hash_shdr = NULL;
+  uint16_t dynsym_index = SHN_UNDEF;
+  uint16_t sysv_hash_index = SHN_UNDEF;
+  uint16_t gnu_hash_index = SHN_UNDEF;
 
   char *section_str = NULL;
   size_t section_str_size = 0;
   if (img->section_header && img->header->e_shstrndx != SHN_UNDEF) {
+    /* ELF requires section header zero to be SHT_NULL. */
+    if (img->section_header[0].sh_type != SHT_NULL) {
+      LOGE("Section header zero is not SHT_NULL in %s", elf);
+      ElfImg_destroy(img);
+      return NULL;
+    }
     ElfW(Shdr) *shstrtab_hdr = img->section_header + img->header->e_shstrndx;
     if (shstrtab_hdr->sh_type != SHT_STRTAB ||
         shstrtab_hdr->sh_size == 0 ||
         shstrtab_hdr->sh_size > SIZE_MAX ||
         !vex_elf_file_range_valid((uint64_t)img->size, (uint64_t)shstrtab_hdr->sh_offset,
-                              (uint64_t)shstrtab_hdr->sh_size)) {
+                              (uint64_t)shstrtab_hdr->sh_size) ||
+        offsetOf_char(img->header, shstrtab_hdr->sh_offset)[shstrtab_hdr->sh_size - 1] != '\0') {
       LOGE("Invalid section-name string table in %s", elf);
       ElfImg_destroy(img);
       return NULL;
@@ -270,6 +289,11 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     section_str = offsetOf_char(img->header, shstrtab_hdr->sh_offset);
     section_str_size = (size_t)shstrtab_hdr->sh_size;
   } else {
+    if (img->section_header && img->section_header[0].sh_type != SHT_NULL) {
+      LOGE("Section header zero is not SHT_NULL in %s", elf);
+      ElfImg_destroy(img);
+      return NULL;
+    }
     LOGW("Section header string table index not set or no section headers");
   }
 
@@ -285,16 +309,28 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
         return NULL;
       }
       if (section_h->sh_addralign > 1 &&
-          (section_h->sh_addralign & (section_h->sh_addralign - 1)) != 0) {
-        LOGE("Section %d has invalid alignment in %s", i, elf);
+          ((section_h->sh_addralign & (section_h->sh_addralign - 1)) != 0 ||
+           (section_h->sh_type != SHT_NOBITS &&
+            section_h->sh_offset % section_h->sh_addralign != 0))) {
+        LOGE("Section %d has invalid alignment or file offset alignment in %s", i, elf);
         ElfImg_destroy(img);
         return NULL;
       }
       char *sname = "<?>";
-      if (section_str && section_h->sh_name < section_str_size &&
-          memchr(section_str + section_h->sh_name, '\0',
-                 section_str_size - section_h->sh_name) != NULL)
+      if (section_str) {
+        if (section_h->sh_name >= section_str_size ||
+            memchr(section_str + section_h->sh_name, '\0',
+                   section_str_size - section_h->sh_name) == NULL) {
+          LOGE("Section %d has an invalid sh_name offset in %s", i, elf);
+          ElfImg_destroy(img);
+          return NULL;
+        }
         sname = section_str + section_h->sh_name;
+      } else if (section_h->sh_name != 0) {
+        LOGE("Section %d has a name but no section-name string table in %s", i, elf);
+        ElfImg_destroy(img);
+        return NULL;
+      }
       size_t entsize = section_h->sh_entsize;
 
       if ((section_h->sh_type == SHT_DYNSYM ||
@@ -307,15 +343,22 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       }
       if (section_h->sh_type == SHT_STRTAB &&
           (section_h->sh_size == 0 ||
-           *(const unsigned char *)offsetOf_char(img->header, section_h->sh_offset) != 0)) {
-        LOGE("String table %d is empty or lacks the leading NUL in %s", i, elf);
+           *(const unsigned char *)offsetOf_char(img->header, section_h->sh_offset) != 0 ||
+           offsetOf_char(img->header, section_h->sh_offset)[section_h->sh_size - 1] != '\0')) {
+        LOGE("String table %d is empty or lacks leading/trailing NUL in %s", i, elf);
         ElfImg_destroy(img);
         return NULL;
       }
 
       switch (section_h->sh_type) {
         case SHT_DYNSYM: {
+          if (dynsym_shdr != NULL) {
+            LOGE("Multiple SHT_DYNSYM sections are unsupported in %s", elf);
+            ElfImg_destroy(img);
+            return NULL;
+          }
           dynsym_shdr = section_h;
+          dynsym_index = (uint16_t)i;
           img->dynsym_offset = section_h->sh_offset;
           img->dynsym_start = offsetOf_Sym(img->header, img->dynsym_offset);
 
@@ -341,6 +384,13 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
         case SHT_STRTAB: break;
         case SHT_PROGBITS: break;
         case SHT_HASH: {
+          if (sysv_hash_shdr != NULL) {
+            LOGE("Multiple SHT_HASH sections are unsupported in %s", elf);
+            ElfImg_destroy(img);
+            return NULL;
+          }
+          sysv_hash_shdr = section_h;
+          sysv_hash_index = (uint16_t)i;
           ElfW(Word) *d_un = offsetOf_Word(img->header, section_h->sh_offset);
 
           if (section_h->sh_size >= 2 * sizeof(ElfW(Word))) {
@@ -363,6 +413,13 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
           break;
         }
         case SHT_GNU_HASH: {
+          if (gnu_hash_shdr != NULL) {
+            LOGE("Multiple SHT_GNU_HASH sections are unsupported in %s", elf);
+            ElfImg_destroy(img);
+            return NULL;
+          }
+          gnu_hash_shdr = section_h;
+          gnu_hash_index = (uint16_t)i;
           ElfW(Word) *d_buf = offsetOf_Word(img->header, section_h->sh_offset);
 
           if (section_h->sh_size >= 4 * sizeof(ElfW(Word))) {
@@ -376,6 +433,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
                 (uint64_t)img->gnu_nbucket_ * sizeof(uint32_t);
 
             if (img->gnu_nbucket_ > 0 && img->gnu_bloom_size_ > 0 &&
+                img->gnu_shift2_ < 32u &&
                 expected_min_size <= (uint64_t)section_h->sh_size) {
               img->gnu_bloom_filter_ = (uintptr_t *)(d_buf + 4);
               img->gnu_bucket_ = (uint32_t *)(img->gnu_bloom_filter_ + img->gnu_bloom_size_);
@@ -409,6 +467,14 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
         }
       }
     }
+  }
+
+  /* Hash sections must link to the one selected dynamic symbol table. */
+  if ((sysv_hash_shdr && sysv_hash_shdr->sh_link != dynsym_index) ||
+      (gnu_hash_shdr && gnu_hash_shdr->sh_link != dynsym_index)) {
+    LOGE("ELF hash section sh_link does not reference .dynsym in %s", elf);
+    ElfImg_destroy(img);
+    return NULL;
   }
 
   /* Hash chains are indexed by dynsym indices; validate backing capacity
@@ -445,12 +511,17 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     if (dynsym_shdr->sh_link < img->header->e_shnum) {
       ElfW(Shdr) *linked_strtab = shdr_base + dynsym_shdr->sh_link;
 
-      if (linked_strtab->sh_type == SHT_STRTAB) {
+      if (linked_strtab->sh_type == SHT_STRTAB &&
+          linked_strtab->sh_size > 0 &&
+          offsetOf_char(img->header, linked_strtab->sh_offset)[linked_strtab->sh_size - 1] == '\0') {
         img->strtab = linked_strtab;
         img->symstr_offset = linked_strtab->sh_offset;
         img->strtab_start = (void *)offsetOf_char(img->header, img->symstr_offset);
       } else {
-        LOGW("Section %u linked by .dynsym is not SHT_STRTAB (type %u)", dynsym_shdr->sh_link, linked_strtab->sh_type);
+        LOGE("Section %u linked by .dynsym is not a valid terminated SHT_STRTAB in %s",
+             dynsym_shdr->sh_link, elf);
+        ElfImg_destroy(img);
+        return NULL;
       }
     } else {
       LOGE(".dynsym sh_link (%u) is out of bounds (%u)", dynsym_shdr->sh_link, img->header->e_shnum);
