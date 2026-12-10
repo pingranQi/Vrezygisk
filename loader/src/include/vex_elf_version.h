@@ -39,13 +39,22 @@ static inline bool vex_elf_versym_index(const void *data, size_t size,
     return false;
   uint16_t raw;
   memcpy(&raw, (const uint8_t *)data + symbol_index * sizeof(raw), sizeof(raw));
+  if (raw >= 0xff00u) return false; /* VER_NDX_LORESERVE */
   *out_index = raw & 0x7fffu;
   *out_hidden = (raw & 0x8000u) != 0;
   return true;
 }
 static inline bool vex_elf_validate_versym(const void *data, size_t size, size_t count) {
-  return (data || size == 0) && count <= VEX_ELF_VERSION_MAX_COUNT &&
-         count <= SIZE_MAX / sizeof(uint16_t) && size == count * sizeof(uint16_t);
+  if ((!data && size != 0) || count > VEX_ELF_VERSION_MAX_COUNT ||
+      count > SIZE_MAX / sizeof(uint16_t) || size != count * sizeof(uint16_t))
+    return false;
+  const uint8_t *bytes = (const uint8_t *)data;
+  for (size_t i = 0; i < count; ++i) {
+    uint16_t raw;
+    memcpy(&raw, bytes + i * sizeof(raw), sizeof(raw));
+    if (raw >= 0xff00u) return false; /* reserved raw index range */
+  }
+  return true;
 }
 static inline bool vex_elf_validate_verdef(const void *data, size_t size, size_t count,
                                             const char *strtab, size_t strsz) {
@@ -55,7 +64,7 @@ static inline bool vex_elf_validate_verdef(const void *data, size_t size, size_t
   for (size_t i = 0; i < count; ++i) {
     if (off > size || sizeof(struct vex_elf_verdef) > size - off) return false;
     struct vex_elf_verdef v; memcpy(&v, b + off, sizeof(v));
-    if (v.version != 1 || v.index == 0 || v.index >= 0x7f00u ||
+    if (v.version != 1 || v.index == 0 || v.index >= 0xff00u ||
         (v.flags & ~3u) != 0 || (v.index == 1) != ((v.flags & 1u) != 0) ||
         v.count == 0 || v.aux < sizeof(v) || v.aux > size - off) return false;
     size_t ao = off + v.aux;
@@ -94,7 +103,7 @@ static inline bool vex_elf_validate_verneed(const void *data, size_t size, size_
       if (ao > size || sizeof(struct vex_elf_vernaux) > size - ao) return false;
       struct vex_elf_vernaux a; memcpy(&a, b + ao, sizeof(a));
       uint16_t version_index = (uint16_t)(a.other & 0x7fffu);
-      if (version_index < 2 || version_index >= 0x7f00u ||
+      if (version_index < 2 || a.other >= 0xff00u ||
           (a.flags & ~2u) != 0 ||
           !vex_elf_version_string(strtab, strsz, a.name) ||
           a.hash != vex_elf_version_hash(strtab + a.name)) return false;
