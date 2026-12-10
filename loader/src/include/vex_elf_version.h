@@ -150,6 +150,51 @@ static inline bool vex_elf_verneed_files_match_needed(
   return true;
 }
 
+/* Build a unique index set for the version records in this object. */
+static inline bool vex_elf_collect_verneed_indices(
+    const void *data, size_t size, size_t count,
+    const char *strtab, size_t strsz,
+    uint8_t *indices, size_t index_capacity) {
+  if (!indices || !vex_elf_validate_verneed(data, size, count, strtab, strsz))
+    return false;
+  const uint8_t *b = (const uint8_t *)data;
+  size_t off = 0;
+  for (size_t i = 0; i < count; ++i) {
+    struct vex_elf_verneed need;
+    memcpy(&need, b + off, sizeof(need));
+    size_t ao = off + need.aux;
+    for (uint16_t j = 0; j < need.count; ++j) {
+      struct vex_elf_vernaux aux;
+      memcpy(&aux, b + ao, sizeof(aux));
+      uint16_t index = (uint16_t)(aux.other & 0x7fffu);
+      if (index < 2 || index >= index_capacity || indices[index])
+        return false;
+      indices[index] = 1;
+      if (j + 1 < need.count) ao += aux.next;
+    }
+    if (i + 1 < count) off += need.next;
+  }
+  return true;
+}
+
+static inline bool vex_elf_collect_verdef_indices(
+    const void *data, size_t size, size_t count,
+    const char *strtab, size_t strsz,
+    uint8_t *indices, size_t index_capacity) {
+  if (!indices || !vex_elf_validate_verdef(data, size, count, strtab, strsz))
+    return false;
+  const uint8_t *b = (const uint8_t *)data;
+  size_t off = 0;
+  for (size_t i = 0; i < count; ++i) {
+    struct vex_elf_verdef def;
+    memcpy(&def, b + off, sizeof(def));
+    if (def.index >= index_capacity || indices[def.index]) return false;
+    indices[def.index] = 1;
+    if (i + 1 < count) off += def.next;
+  }
+  return true;
+}
+
 /* Resolved VERNEED record; offsets refer to the source DT_STRTAB. */
 struct vex_elf_version_requirement {
   uint32_t file_offset;
