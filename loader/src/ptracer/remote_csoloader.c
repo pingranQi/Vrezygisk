@@ -542,7 +542,14 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
           LOGE("DF_STATIC_TLS is unsupported by this loader");
           goto cleanup;
         }
+        if (((ElfW(Xword))dyn[i].d_un.d_val & DF_SYMBOLIC) != 0) {
+          LOGE("DF_SYMBOLIC requires a self-first lookup scope, which is unsupported");
+          goto cleanup;
+        }
         break;
+      case DT_SYMBOLIC:
+        LOGE("DT_SYMBOLIC requires a self-first lookup scope, which is unsupported");
+        goto cleanup;
       case DT_VERSYM:
         if (seen_versym) goto cleanup;
         seen_versym = true;
