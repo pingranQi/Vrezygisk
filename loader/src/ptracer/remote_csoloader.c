@@ -751,6 +751,9 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
   return false;
 }
 
+static bool write_remote_addr(int pid, uintptr_t addr, ElfW(Addr) value);
+static bool read_remote_addr(int pid, uintptr_t addr, ElfW(Addr) *out);
+
 struct aps2_apply_context {
   int pid;
   int fd;
@@ -763,6 +766,7 @@ struct aps2_apply_context {
   size_t phnum;
 };
 
+#ifdef __LP64__
 static bool apply_aps2_rela_record(const struct vex_aps2_reloc *r, void *opaque) {
   struct aps2_apply_context *ctx = (struct aps2_apply_context *)opaque;
   if (r->offset > UINTPTR_MAX - ctx->load_bias ||
@@ -811,6 +815,7 @@ static bool apply_aps2_rela_record(const struct vex_aps2_reloc *r, void *opaque)
   return write_remote_addr(ctx->pid, target, value);
 }
 
+#else
 static bool apply_aps2_rel_record(const struct vex_aps2_reloc *r, void *opaque) {
   struct aps2_apply_context *ctx = (struct aps2_apply_context *)opaque;
   if (r->offset > UINTPTR_MAX - ctx->load_bias ||
@@ -869,6 +874,7 @@ static bool apply_aps2_rel_record(const struct vex_aps2_reloc *r, void *opaque) 
 #endif
   return write_remote_addr(ctx->pid, target, value);
 }
+#endif
 
 static bool apply_aps2_section(int pid, int fd, const struct elf_dyn_info *info,
                                struct maps_info *local_map, struct maps_info *remote_map,
@@ -876,11 +882,9 @@ static bool apply_aps2_section(int pid, int fd, const struct elf_dyn_info *info,
                                const ElfW(Phdr) *phdr, size_t phnum) {
   size_t packed_size = 0;
   off_t packed_off = 0;
-  bool is_rela = false;
 #ifdef __LP64__
   packed_size = info->android_rela_sz;
   packed_off = info->android_rela_off;
-  is_rela = true;
 #else
   packed_size = info->android_rel_sz;
   packed_off = info->android_rel_off;
