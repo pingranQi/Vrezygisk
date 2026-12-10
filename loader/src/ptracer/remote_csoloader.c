@@ -986,7 +986,9 @@ static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const cha
 
     const char *name = &info->strtab[sym.st_name];
     if (!memchr(name, '\0', info->strsz - sym.st_name) ||
-        strcmp(name, sym_name) != 0 || sym.st_shndx == SHN_UNDEF) continue;
+        strcmp(name, sym_name) != 0 || sym.st_shndx == SHN_UNDEF ||
+        sym.st_shndx >= SHN_LORESERVE)
+      continue;
 
     *out_value = sym.st_value;
 
