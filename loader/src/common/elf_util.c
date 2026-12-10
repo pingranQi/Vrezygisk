@@ -787,9 +787,12 @@ ElfW(Addr) getSymbAddress(ElfImg *img, const char *name) {
   if (offset == 0 || !img->base) return 0;
 
   if (sym_type == STT_GNU_IFUNC) {
-    LOGD("Resolving STT_GNU_IFUNC symbol %s", name);
-
-    return handle_indirect_symbol(img, offset);
+    /* The remote relocation path deliberately rejects IFUNC: invoking a
+     * provider resolver in the tracer process is not equivalent to resolving
+     * it in the target process and can execute provider code unexpectedly. */
+    LOGE("STT_GNU_IFUNC lookup is unsupported for remote symbol resolution: %s",
+         name);
+    return 0;
   }
 
   return (ElfW(Addr))((uintptr_t)img->base + offset - img->bias);
