@@ -98,6 +98,14 @@ int main(void) {
       vex_elf_relocation_is_noop(0), 1);
   failures += expect("relocation: nonzero type is not a no-op",
       vex_elf_relocation_is_noop(1), 0);
+  failures += expect("relocation tables: adjacent ranges are disjoint",
+      vex_elf_ranges_disjoint_u64(0x1000, 0x100, 0x1100, 0x80), 1);
+  failures += expect("relocation tables: reject partial overlap",
+      vex_elf_ranges_disjoint_u64(0x1000, 0x100, 0x1080, 0x80), 0);
+  failures += expect("relocation tables: zero-sized range is disjoint",
+      vex_elf_ranges_disjoint_u64(0x1000, 0x100, 0x1080, 0), 1);
+  failures += expect("relocation tables: reject arithmetic overflow",
+      vex_elf_ranges_disjoint_u64(UINT64_MAX - 4, 8, 0, 1), 0);
   ElfW(Phdr) tls_probe[1];
   memset(tls_probe, 0, sizeof(tls_probe));
   failures += expect("PT_TLS: no TLS program header",
