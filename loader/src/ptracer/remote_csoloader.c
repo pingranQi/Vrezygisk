@@ -937,6 +937,14 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       free(table);
       goto cleanup;
     }
+    out->verneed_indices = (uint8_t *)calloc(0x8000u, 1);
+    if (!out->verneed_indices ||
+        !vex_elf_collect_verneed_indices(table, available, verneed_count,
+            out->strtab, out->strsz, out->verneed_indices, 0x8000u)) {
+      LOGE("DT_VERNEED contains duplicate or unsupported version indices");
+      free(table);
+      goto cleanup;
+    }
     free(table);
     out->verneed_count = verneed_count;
   }
@@ -956,6 +964,14 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         !vex_elf_validate_verdef(table, available, verdef_count,
                                  out->strtab, out->strsz)) {
       LOGE("Malformed DT_VERDEF table");
+      free(table);
+      goto cleanup;
+    }
+    out->verdef_indices = (uint8_t *)calloc(0x8000u, 1);
+    if (!out->verdef_indices ||
+        !vex_elf_collect_verdef_indices(table, available, verdef_count,
+            out->strtab, out->strsz, out->verdef_indices, 0x8000u)) {
+      LOGE("DT_VERDEF contains duplicate or unsupported version indices");
       free(table);
       goto cleanup;
     }
