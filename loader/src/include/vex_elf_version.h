@@ -107,7 +107,7 @@ static inline bool vex_elf_validate_verneed(const void *data, size_t size, size_
       struct vex_elf_vernaux a; memcpy(&a, b + ao, sizeof(a));
       uint16_t version_index = (uint16_t)(a.other & 0x7fffu);
       if (version_index < 2 || a.other >= 0xff00u ||
-          (a.flags & ~2u) != 0 ||
+          (a.flags & ~6u) != 0 ||
           !vex_elf_version_string(strtab, strsz, a.name) ||
           a.hash != vex_elf_version_hash(strtab + a.name)) return false;
       if (j + 1 < v.count) {
