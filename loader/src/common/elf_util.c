@@ -323,6 +323,22 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
         sname = section_str + section_h->sh_name;
       size_t entsize = section_h->sh_entsize;
 
+      if ((section_h->sh_type == SHT_DYNSYM ||
+           section_h->sh_type == SHT_SYMTAB) &&
+          (entsize != sizeof(ElfW(Sym)) ||
+           section_h->sh_size % sizeof(ElfW(Sym)) != 0)) {
+        LOGE("Symbol table %d has invalid entry dimensions in %s", i, elf);
+        ElfImg_destroy(img);
+        return NULL;
+      }
+      if (section_h->sh_type == SHT_STRTAB &&
+          (section_h->sh_size == 0 ||
+           *(const unsigned char *)offsetOf_char(img->header, section_h->sh_offset) != 0)) {
+        LOGE("String table %d is empty or lacks the leading NUL in %s", i, elf);
+        ElfImg_destroy(img);
+        return NULL;
+      }
+
       switch (section_h->sh_type) {
         case SHT_DYNSYM: {
           dynsym_shdr = section_h;
@@ -356,7 +372,9 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
           if (section_h->sh_size >= 2 * sizeof(ElfW(Word))) {
             img->nbucket_ = d_un[0];
 
-            if (img->nbucket_ > 0 && section_h->sh_size >= (2 + img->nbucket_ + d_un[1]) * sizeof(ElfW(Word))) {
+            uint64_t hash_words = 2u + (uint64_t)img->nbucket_ + (uint64_t)d_un[1];
+            if (img->nbucket_ > 0 &&
+                hash_words <= (uint64_t)section_h->sh_size / sizeof(ElfW(Word))) {
               img->bucket_ = d_un + 2;
               img->chain_ = img->bucket_ + img->nbucket_;
             } else {
@@ -378,11 +396,12 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
             img->gnu_bloom_size_ = d_buf[2];
             img->gnu_shift2_ = d_buf[3];
 
-            size_t expected_min_size = 4 * sizeof(ElfW(Word)) +
-                                      img->gnu_bloom_size_ * sizeof(uintptr_t) +
-                                      img->gnu_nbucket_ * sizeof(uint32_t);
+            uint64_t expected_min_size = 4u * sizeof(ElfW(Word)) +
+                (uint64_t)img->gnu_bloom_size_ * sizeof(uintptr_t) +
+                (uint64_t)img->gnu_nbucket_ * sizeof(uint32_t);
 
-            if (img->gnu_nbucket_ > 0 && img->gnu_bloom_size_ > 0 && section_h->sh_size >= expected_min_size) {
+            if (img->gnu_nbucket_ > 0 && img->gnu_bloom_size_ > 0 &&
+                expected_min_size <= (uint64_t)section_h->sh_size) {
               img->gnu_bloom_filter_ = (uintptr_t *)(d_buf + 4);
               img->gnu_bucket_ = (uint32_t *)(img->gnu_bloom_filter_ + img->gnu_bloom_size_);
               img->gnu_chain_ = img->gnu_bucket_ + img->gnu_nbucket_;
