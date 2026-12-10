@@ -31,7 +31,7 @@ int main(void) {
   /* RELA: two individual addend deltas. */
   const uint8_t rela_stream[] = {
     'A','P','S','2', 2, 0x80, 0x20, 2, 8,
-    8, 1, 5, 8, 1, 0x7b
+    8, 1, 5, 8, 1, 5
   };
   c = (struct capture){0};
   assert(vex_aps2_decode(rela_stream, sizeof(rela_stream), true, save, &c));
