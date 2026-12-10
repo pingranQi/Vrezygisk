@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #define VEX_ELF_VERSION_MAX_COUNT 65536u
 #define VEX_ELF_VERSION_MAX_BYTES (16u * 1024u * 1024u)
@@ -122,32 +123,74 @@ static inline bool vex_elf_validate_verneed(const void *data, size_t size, size_
   }
   return true;
 }
-/* Every vn_file must reference an actual DT_NEEDED string-table entry. */
+/* Every vn_file must name one of the DT_NEEDED strings. Use a bounded
+ * open-addressed hash set to avoid quadratic work on adversarial dynstr data. */
 static inline bool vex_elf_verneed_files_match_needed(
     const void *data, size_t size, size_t count,
     const char *strtab, size_t strsz,
     const size_t *needed_offsets, size_t needed_count) {
   if (!vex_elf_validate_verneed(data, size, count, strtab, strsz) ||
       (needed_count != 0 && !needed_offsets)) return false;
+  if (count == 0) return true;
+  if (needed_count == 0 || needed_count > SIZE_MAX / 2) return false;
+
+  size_t capacity = 1;
+  while (capacity < needed_count * 2) {
+    if (capacity > SIZE_MAX / 2) return false;
+    capacity *= 2;
+  }
+  struct vex_elf_needed_name_slot {
+    uint32_t hash;
+    size_t offset;
+    bool used;
+  };
+  struct vex_elf_needed_name_slot *slots =
+      (struct vex_elf_needed_name_slot *)calloc(capacity, sizeof(*slots));
+  if (!slots) return false;
+
+  bool ok = false;
+  for (size_t i = 0; i < needed_count; ++i) {
+    size_t name_offset = needed_offsets[i];
+    if (!vex_elf_version_string(strtab, strsz, (uint32_t)name_offset) ||
+        name_offset > UINT32_MAX) goto cleanup;
+    uint32_t hash = vex_elf_version_hash(strtab + name_offset);
+    size_t slot = (size_t)hash & (capacity - 1);
+    while (slots[slot].used) {
+      if (slots[slot].hash == hash &&
+          strcmp(strtab + slots[slot].offset, strtab + name_offset) == 0)
+        break; /* duplicate DT_NEEDED strings are valid */
+      slot = (slot + 1) & (capacity - 1);
+    }
+    slots[slot].used = true;
+    slots[slot].hash = hash;
+    slots[slot].offset = name_offset;
+  }
+
   const uint8_t *b = (const uint8_t *)data;
   size_t off = 0;
   for (size_t i = 0; i < count; ++i) {
     struct vex_elf_verneed need;
     memcpy(&need, b + off, sizeof(need));
     const char *required_file = strtab + need.file;
+    uint32_t hash = vex_elf_version_hash(required_file);
+    size_t slot = (size_t)hash & (capacity - 1);
     bool matched = false;
-    for (size_t j = 0; j < needed_count; ++j) {
-      if (!vex_elf_version_string(strtab, strsz, needed_offsets[j]))
-        return false;
-      if (strcmp(strtab + needed_offsets[j], required_file) == 0) {
+    while (slots[slot].used) {
+      if (slots[slot].hash == hash &&
+          strcmp(strtab + slots[slot].offset, required_file) == 0) {
         matched = true;
         break;
       }
+      slot = (slot + 1) & (capacity - 1);
     }
-    if (!matched) return false;
+    if (!matched) goto cleanup;
     if (i + 1 < count) off += need.next;
   }
-  return true;
+  ok = true;
+
+cleanup:
+  free(slots);
+  return ok;
 }
 
 /* Build a unique index set for the version records in this object. */
