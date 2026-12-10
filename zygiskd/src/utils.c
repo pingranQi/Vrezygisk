@@ -21,6 +21,7 @@
 #include "root_impl/kernelsu.h"
 
 #include "utils.h"
+#include "mountinfo_parser.h"
 
 bool switch_mount_namespace(pid_t pid) {
   char path[PATH_MAX];
@@ -487,19 +488,9 @@ void stringify_root_impl_name(struct root_impl impl, char *restrict output) {
 
 struct mountinfo {
   unsigned int id;
-  unsigned int parent;
-  dev_t device;
   char *root;
   char *target;
-  char *vfs_option;
-  struct {
-      unsigned int shared;
-      unsigned int master;
-      unsigned int propagate_from;
-  } optional;
-  char *type;
   char *source;
-  char *fs_option;
 };
 
 struct mountinfos {
@@ -507,175 +498,101 @@ struct mountinfos {
   size_t length;
 };
 
-char *strndup(const char *restrict str, size_t length) {
-  char *restrict copy = malloc(length + 1);
-  if (copy == NULL) return NULL;
-
-  memcpy(copy, str, length);
-  copy[length] = '\0';
-
-  return copy;
-}
-
 void free_mounts(struct mountinfos *restrict mounts) {
+  if (mounts == NULL) return;
   for (size_t i = 0; i < mounts->length; i++) {
     free(mounts->mounts[i].root);
     free(mounts->mounts[i].target);
-    free(mounts->mounts[i].vfs_option);
-    free(mounts->mounts[i].type);
     free(mounts->mounts[i].source);
-    free(mounts->mounts[i].fs_option);
   }
-
   free(mounts->mounts);
+  mounts->mounts = NULL;
+  mounts->length = 0;
 }
 
 bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mounts) {
+  if (pid == NULL || mounts == NULL) return false;
+
   char path[PATH_MAX];
-  snprintf(path, PATH_MAX, "/proc/%s/mountinfo", pid);
+  int path_len = snprintf(path, sizeof(path), "/proc/%s/mountinfo", pid);
+  if (path_len < 0 || (size_t)path_len >= sizeof(path)) return false;
 
-  FILE *mountinfo = fopen(path, "r");
-  if (mountinfo == NULL) {
-    LOGE("fopen: %s", strerror(errno));
-
+  FILE *file = fopen(path, "re");
+  if (file == NULL) {
+    LOGE("fopen %s: %s", path, strerror(errno));
     return false;
   }
 
-  char line[PATH_MAX];
-  size_t i = 0;
-
   mounts->mounts = NULL;
   mounts->length = 0;
+  char *line = NULL;
+  size_t line_cap = 0;
+  bool ok = true;
 
-  while (fgets(line, sizeof(line), mountinfo) != NULL) {
-    int root_start = 0, root_end = 0;
-    int target_start = 0, target_end = 0;
-    int vfs_option_start = 0, vfs_option_end = 0;
-    int type_start = 0, type_end = 0;
-    int source_start = 0, source_end = 0;
-    int fs_option_start = 0, fs_option_end = 0;
-    int optional_start = 0, optional_end = 0;
-    unsigned int id, parent, maj, min;
-    sscanf(line,
-      "%u "           /* INFO: id */
-      "%u "           /* INFO: parent id */
-      "%u:%u "        /* INFO: maj:min */
-      "%n%*s%n "      /* INFO: mountroot */
-      "%n%*s%n "      /* INFO:target */
-      "%n%*s%n"       /* INFO: vfs options (fs-independent) */
-      "%n%*[^-]%n - " /* INFO: optional fields */
-      "%n%*s%n "      /* INFO: FS type */
-      "%n%*s%n "      /* INFO: source */
-      "%n%*s%n",      /* INFO: fs options (fs specific) */
-      &id, &parent, &maj, &min, &root_start, &root_end, &target_start,
-      &target_end, &vfs_option_start, &vfs_option_end,
-      &optional_start, &optional_end, &type_start, &type_end,
-      &source_start, &source_end, &fs_option_start, &fs_option_end);
+  while (getline(&line, &line_cap, file) >= 0) {
+    line[strcspn(line, "\n")] = '\0';
+    char root[4096], target[4096], type[128], source[4096];
+    unsigned int id = 0;
 
-    struct mountinfo *tmp_mounts = (struct mountinfo *)realloc(mounts->mounts, (i + 1) * sizeof(struct mountinfo));
-    if (!tmp_mounts) {
-      LOGE("Failed to allocate memory for mounts->mounts");
-
-      goto cleanup_mount_allocs;
-    }
-    mounts->mounts = tmp_mounts;
-
-    unsigned int shared = 0;
-    unsigned int master = 0;
-    unsigned int propagate_from = 0;
-    if (strstr(line + optional_start, "shared:")) {
-      shared = (unsigned int)atoi(strstr(line + optional_start, "shared:") + 7);
+    if (!mountinfo_split_line(line, &id, root, sizeof(root),
+                              target, sizeof(target), type, sizeof(type),
+                              source, sizeof(source))) {
+      LOGE("Malformed or oversized mountinfo entry; refusing partial cleanup");
+      ok = false;
+      break;
     }
 
-    if (strstr(line + optional_start, "master:")) {
-      master = (unsigned int)atoi(strstr(line + optional_start, "master:") + 7);
+    struct mountinfo entry = {
+      .id = id,
+      .root = strdup(root),
+      .target = strdup(target),
+      .source = strdup(source)
+    };
+    if (entry.root == NULL || entry.target == NULL || entry.source == NULL) {
+      free(entry.root);
+      free(entry.target);
+      free(entry.source);
+      LOGE("Failed allocating parsed mountinfo entry");
+      ok = false;
+      break;
     }
 
-    if (strstr(line + optional_start, "propagate_from:")) {
-      propagate_from = (unsigned int)atoi(strstr(line + optional_start, "propagate_from:") + 15);
+    struct mountinfo *grown = realloc(mounts->mounts,
+        (mounts->length + 1u) * sizeof(*mounts->mounts));
+    if (grown == NULL) {
+      free(entry.root);
+      free(entry.target);
+      free(entry.source);
+      LOGE("Failed growing mountinfo array");
+      ok = false;
+      break;
     }
-
-    mounts->mounts[i].id = id;
-    mounts->mounts[i].parent = parent;
-    mounts->mounts[i].device = (dev_t)(makedev(maj, min));
-    mounts->mounts[i].root = strndup(line + root_start, (size_t)(root_end - root_start));
-    if (mounts->mounts[i].root == NULL) {
-      LOGE("Failed to allocate memory for root");
-
-      goto cleanup_mount_allocs;
-    }
-    mounts->mounts[i].target = strndup(line + target_start, (size_t)(target_end - target_start));
-    if (mounts->mounts[i].target == NULL) {
-      LOGE("Failed to allocate memory for target");
-
-      goto cleanup_root;
-    }
-    mounts->mounts[i].vfs_option = strndup(line + vfs_option_start, (size_t)(vfs_option_end - vfs_option_start));
-    if (mounts->mounts[i].vfs_option == NULL) {
-      LOGE("Failed to allocate memory for vfs_option");
-
-      goto cleanup_target;
-    }
-    mounts->mounts[i].optional.shared = shared;
-    mounts->mounts[i].optional.master = master;
-    mounts->mounts[i].optional.propagate_from = propagate_from;
-    mounts->mounts[i].type = strndup(line + type_start, (size_t)(type_end - type_start));
-    if (mounts->mounts[i].type == NULL) {
-      LOGE("Failed to allocate memory for type");
-
-      goto cleanup_vfs_option;
-    }
-    mounts->mounts[i].source = strndup(line + source_start, (size_t)(source_end - source_start));
-    if (mounts->mounts[i].source == NULL) {
-      LOGE("Failed to allocate memory for source");
-
-      goto cleanup_type;
-    }
-    mounts->mounts[i].fs_option = strndup(line + fs_option_start, (size_t)(fs_option_end - fs_option_start));
-    if (mounts->mounts[i].fs_option == NULL) {
-      LOGE("Failed to allocate memory for fs_option");
-
-      goto cleanup_source;
-    }
-
-    i++;
-
-    continue;
-
-    cleanup_source:
-      free(mounts->mounts[i].source);
-    cleanup_type:
-      free(mounts->mounts[i].type);
-    cleanup_vfs_option:
-      free(mounts->mounts[i].vfs_option);
-    cleanup_target:
-      free(mounts->mounts[i].target);
-    cleanup_root:
-      free(mounts->mounts[i].root);
-    cleanup_mount_allocs:
-      fclose(mountinfo);
-
-      mounts->length = i;
-      free_mounts(mounts);
-
-      return false;
+    mounts->mounts = grown;
+    mounts->mounts[mounts->length++] = entry;
   }
 
-  fclose(mountinfo);
+  if (ferror(file)) {
+    LOGE("Reading %s failed: %s", path, strerror(errno));
+    ok = false;
+  }
+  free(line);
+  fclose(file);
 
-  mounts->length = i;
+  if (!ok) free_mounts(mounts);
+  return ok;
+}
 
-  return true;
+static int compare_mount_id_desc(const void *lhs, const void *rhs) {
+  const struct mountinfo *a = *(const struct mountinfo *const *)lhs;
+  const struct mountinfo *b = *(const struct mountinfo *const *)rhs;
+  return (a->id < b->id) - (a->id > b->id);
 }
 
 bool umount_root(struct root_impl impl) {
-  /* INFO: We are already in the target pid mount namespace, so actually,
-             when we use self here, we meant its pid.
-  */
-  struct mountinfos mounts;
+  /* Caller has already entered the target PID's mount namespace. */
+  struct mountinfos mounts = { 0 };
   if (!parse_mountinfo("self", &mounts)) {
     LOGE("Failed to parse mountinfo");
-
     return false;
   }
 
@@ -684,53 +601,46 @@ bool umount_root(struct root_impl impl) {
   else if (impl.impl == APatch) source_name = "APatch";
 
   LOGI("[%s] Unmounting root", source_name);
-
-  char **targets_to_unmount = NULL;
-  size_t num_targets = 0;
+  struct mountinfo **selected = NULL;
+  size_t selected_count = 0;
 
   for (size_t i = 0; i < mounts.length; i++) {
-    struct mountinfo mount = mounts.mounts[i];
+    struct mountinfo *mount = &mounts.mounts[i];
+    bool match_source = strcmp(mount->source, source_name) == 0 ||
+        (impl.impl == Magisk && strcmp(mount->source, "worker") == 0);
+    bool match_module_path =
+        mountinfo_path_at_or_under(mount->target, "/data/adb/modules") ||
+        mountinfo_path_at_or_under(mount->root, "/adb/modules");
+    if (!match_source && !match_module_path) continue;
 
-    bool should_unmount = false;
-    if (strcmp(mount.source, source_name) == 0 || (impl.impl == Magisk && strcmp(mount.source, "worker") == 0)) should_unmount = true;
-    if (strncmp(mount.target, "/data/adb/modules", strlen("/data/adb/modules")) == 0) should_unmount = true;
-    if (strncmp(mount.root, "/adb/modules/", strlen("/adb/modules/")) == 0) should_unmount = true;
-
-    if (!should_unmount) continue;
-
-    char **tmp_targets = realloc(targets_to_unmount, (num_targets + 1) * sizeof(char*));
-    if (tmp_targets == NULL) {
-      LOGE("[%s] Failed to allocate memory for targets_to_unmount", source_name);
-
-      free(targets_to_unmount);
-
+    struct mountinfo **grown = realloc(selected,
+        (selected_count + 1u) * sizeof(*selected));
+    if (grown == NULL) {
+      LOGE("[%s] Failed allocating selected mount list", source_name);
+      free(selected);
       free_mounts(&mounts);
-
       return false;
     }
-    targets_to_unmount = tmp_targets;
-
-    num_targets++;
-
-    targets_to_unmount[num_targets - 1] = mount.target;
+    selected = grown;
+    selected[selected_count++] = mount;
   }
 
-  for (size_t i = num_targets; i > 0; i--) {
-    const char *target = targets_to_unmount[i - 1];
-    if (umount2(target, MNT_DETACH) == -1) {
-      LOGE("[%s] Failed to unmount %s: %s", source_name, target, strerror(errno));
-
+  /* Highest mount ID first, matching VexZygisk's stacked-mount ordering. */
+  qsort(selected, selected_count, sizeof(*selected), compare_mount_id_desc);
+  bool complete = true;
+  for (size_t i = 0; i < selected_count; i++) {
+    const char *target = selected[i]->target;
+    if (umount2(target, MNT_DETACH) == -1 && errno != EINVAL && errno != ENOENT) {
+      LOGE("[%s] Failed to detach %s: %s", source_name, target, strerror(errno));
+      complete = false;
       continue;
     }
-
-    LOGI("[%s] Unmounted %s", source_name, target);
+    LOGI("[%s] Detached %s", source_name, target);
   }
 
-  free(targets_to_unmount);
-
+  free(selected);
   free_mounts(&mounts);
-
-  return true;
+  return complete;
 }
 
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
