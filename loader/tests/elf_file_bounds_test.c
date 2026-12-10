@@ -33,6 +33,16 @@ int main(void) {
   assert(!vex_elf_program_table_valid(file_size, 64, PN_XNUM, phdr_size, phdr_size));
   assert(!vex_elf_program_table_valid(file_size, 64, 4, phdr_size - 1, phdr_size));
 
+  assert(vex_elf_sysv_hash_dynsym_valid(1, 6, 6));
+  assert(!vex_elf_sysv_hash_dynsym_valid(0, 6, 6));
+  assert(!vex_elf_sysv_hash_dynsym_valid(1, 5, 6));
+  assert(!vex_elf_sysv_hash_dynsym_valid(1, 7, 6));
+
+  assert(vex_elf_gnu_hash_chain_valid(1, 5, 6));
+  assert(vex_elf_gnu_hash_chain_valid(6, 0, 6));
+  assert(!vex_elf_gnu_hash_chain_valid(7, 0, 6));
+  assert(!vex_elf_gnu_hash_chain_valid(2, 3, 6));
+
   puts("elf_file_bounds_test: all tests passed");
   return 0;
 }
