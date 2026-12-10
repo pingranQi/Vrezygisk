@@ -72,6 +72,15 @@
 #ifndef DT_VERNEEDNUM
   #define DT_VERNEEDNUM 0x6fffffff
 #endif
+#ifndef DT_TLSDESC_PLT
+  #define DT_TLSDESC_PLT 0x6ffffef6
+#endif
+#ifndef DT_TLSDESC_GOT
+  #define DT_TLSDESC_GOT 0x6ffffef7
+#endif
+#ifndef DF_STATIC_TLS
+  #define DF_STATIC_TLS 0x10
+#endif
 
 #ifndef DT_INIT
   #define DT_INIT 12
@@ -214,6 +223,12 @@ static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
 
   if (!read_loop_offset(fd, phdr, phdr_sz, (off_t)eh->e_phoff)) {
     LOGE("Failed to read program headers");
+    free(phdr);
+    return false;
+  }
+
+  if (vex_elf_has_pt_tls(phdr, eh->e_phnum)) {
+    LOGE("PT_TLS is unsupported: this mapper does not register TLS modules");
     free(phdr);
     return false;
   }
@@ -510,6 +525,16 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         if (seen_android_rela_size) goto cleanup;
         seen_android_rela_size = true;
         android_rela_sz = (size_t)dyn[i].d_un.d_val;
+        break;
+      case DT_TLSDESC_PLT:
+      case DT_TLSDESC_GOT:
+        LOGE("DT_TLSDESC_* is unsupported by this loader");
+        goto cleanup;
+      case DT_FLAGS:
+        if (((ElfW(Xword))dyn[i].d_un.d_val & DF_STATIC_TLS) != 0) {
+          LOGE("DF_STATIC_TLS is unsupported by this loader");
+          goto cleanup;
+        }
         break;
       case DT_VERSYM:
         if (seen_versym) goto cleanup;
@@ -918,7 +943,9 @@ static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const cha
     if (!read_loop_offset(fd, &sym, sizeof(sym), info->symtab_off + (off_t)(i * info->syment)))
       break;
 
-    if (sym.st_name == 0 || sym.st_name >= info->strsz) continue;
+    if (sym.st_name == 0 || sym.st_name >= info->strsz ||
+        !vex_elf_symbol_type_supported((unsigned char)(sym.st_info & 0x0fu)))
+      continue;
 
     const char *name = &info->strtab[sym.st_name];
     if (!memchr(name, '\0', info->strsz - sym.st_name) ||
@@ -955,6 +982,13 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
   if (!read_loop_offset(fd, &sym, sizeof(sym),
                         info->symtab_off + (off_t)(sym_idx * info->syment)))
     return false;
+
+  unsigned char symbol_type = (unsigned char)(sym.st_info & 0x0fu);
+  if (!vex_elf_symbol_type_supported(symbol_type)) {
+    LOGE("Unsupported TLS/IFUNC dynsym type %u at index %zu",
+         (unsigned)symbol_type, sym_idx);
+    return false;
+  }
 
   /* Defined symbols: SHN_ABS is not load-biased; unsupported reserved
    * section indices (e.g. COMMON/XINDEX) must not become fake addresses. */
@@ -1073,6 +1107,7 @@ static bool apply_aps2_rela_record(const struct vex_aps2_reloc *r, void *opaque)
   uintptr_t target = ctx->load_bias + (uintptr_t)r->offset;
   unsigned type = (unsigned)ELF_R_TYPE((ElfW(Xword))r->info);
   unsigned sym = (unsigned)ELF_R_SYM((ElfW(Xword))r->info);
+  if (vex_elf_relocation_is_noop(type)) return true;
   ElfW(Addr) value = 0;
 
 #if defined(__aarch64__)
@@ -1122,6 +1157,7 @@ static bool apply_aps2_rel_record(const struct vex_aps2_reloc *r, void *opaque) 
   uintptr_t target = ctx->load_bias + (uintptr_t)r->offset;
   unsigned type = (unsigned)ELF_R_TYPE((ElfW(Word))r->info);
   unsigned sym = (unsigned)ELF_R_SYM((ElfW(Word))r->info);
+  if (vex_elf_relocation_is_noop(type)) return true;
   ElfW(Addr) addend = 0;
   ElfW(Addr) value = 0;
 
@@ -1234,6 +1270,7 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
 
     unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
     unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
+    if (vex_elf_relocation_is_noop(type)) continue;
     uintptr_t target;
     if (!vex_elf_load_contains(phdr, phnum, (uint64_t)r.r_offset,
                               sizeof(ElfW(Addr)), PF_W) ||
@@ -1304,6 +1341,7 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
 
     unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
     unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
+    if (vex_elf_relocation_is_noop(type)) continue;
     uintptr_t target;
     if (!vex_elf_load_contains(phdr, phnum, (uint64_t)r.r_offset,
                               sizeof(ElfW(Addr)), PF_W) ||
