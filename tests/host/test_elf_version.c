@@ -26,6 +26,10 @@ int main(void) {
   assert(vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
   uint16_t vs[]={0,1,2,(uint16_t)(0x8000u|2u)};
   assert(vex_elf_validate_versym(vs,sizeof(vs),4));
+  uint16_t version_index=0; bool hidden=false;
+  assert(vex_elf_versym_index(vs,sizeof(vs),4,3,&version_index,&hidden));
+  assert(version_index==2 && hidden);
+  assert(!vex_elf_versym_index(vs,sizeof(vs),4,4,&version_index,&hidden));
   assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,4));
   assert(!vex_elf_validate_versym(NULL,0,1));
   puts("test_elf_version: all tests passed"); return 0;
