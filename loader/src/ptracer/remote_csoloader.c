@@ -708,6 +708,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
 
   /* Version tables have no byte-size tags; bound them by their PT_LOAD tail. */
   if (seen_verneed != seen_verneed_count || seen_verdef != seen_verdef_count ||
+      (seen_verneed && !seen_versym) ||
       (seen_versym && versym_vaddr == 0) ||
       (seen_verneed && (verneed_vaddr == 0 || verneed_count == 0 ||
                         verneed_count > VEX_ELF_VERSION_MAX_COUNT)) ||
@@ -843,8 +844,32 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
     return true;
   }
 
-  /* INFO: Undefined symbol - resolve from external libraries */
+  /* INFO: Undefined symbol - resolve from external libraries. */
   if (sym.st_name == 0 || sym.st_name >= info->strsz) return false;
+
+  /* Never bind a versioned import by name alone. find_func_addr/getSymbAddress
+   * does not expose GNU version matching, so an unversioned fallback could bind
+   * the wrong ABI. Fail closed until the target module's VERDEF is matched. */
+  if (info->versym_sz != 0) {
+    uint16_t raw_version = 0;
+    uint16_t version_index = 0;
+    bool version_hidden = false;
+    off_t versym_entry_off = info->versym_off +
+        (off_t)(sym_idx * sizeof(raw_version));
+    if (sym_idx >= info->nsyms ||
+        !read_loop_offset(fd, &raw_version, sizeof(raw_version), versym_entry_off) ||
+        !vex_elf_versym_index(&raw_version, sizeof(raw_version), 1, 0,
+                              &version_index, &version_hidden)) {
+      LOGE("Failed to read DT_VERSYM for undefined symbol %s", name);
+      return false;
+    }
+    (void)version_hidden;
+    if (version_index > 1) {
+      LOGE("Refusing unversioned fallback for versioned import %s (index %u)",
+           name, version_index);
+      return false;
+    }
+  }
 
   const char *name = &info->strtab[sym.st_name];
   if (!name || !*name ||
