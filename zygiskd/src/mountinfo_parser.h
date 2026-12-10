@@ -2,6 +2,7 @@
 #define MOUNTINFO_PARSER_H
 
 #include <stdbool.h>
+#include <limits.h>
 #include <stddef.h>
 #include <string.h>
 
