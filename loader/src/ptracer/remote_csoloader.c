@@ -406,7 +406,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   bool seen_verdef = false, seen_verdef_count = false;
   /* Singleton DT_* tags must not silently use last-one-wins semantics. */
   bool seen_symtab = false, seen_strtab = false, seen_strsz = false, seen_syment = false;
-  bool seen_rel = false, seen_relsz = false, seen_rela = false, seen_relasz = false;
+  bool seen_rel = false, seen_relsz = false, seen_relent = false;
+  bool seen_rela = false, seen_relasz = false, seen_relaent = false;
+  size_t relent = 0, relaent = 0;
   bool seen_jmprel = false, seen_pltrelsz = false, seen_pltrel = false;
   bool seen_gnu_hash = false, seen_sysv_hash = false;
   bool seen_init = false, seen_init_array = false, seen_init_arraysz = false;
@@ -448,12 +450,18 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       case DT_RELSZ:
         if (seen_relsz) goto cleanup;
         seen_relsz = true; rel_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_RELENT:
+        if (seen_relent) goto cleanup;
+        seen_relent = true; relent = (size_t)dyn[i].d_un.d_val; break;
       case DT_RELA:
         if (seen_rela) goto cleanup;
         seen_rela = true; rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_RELASZ:
         if (seen_relasz) goto cleanup;
         seen_relasz = true; rela_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_RELAENT:
+        if (seen_relaent) goto cleanup;
+        seen_relaent = true; relaent = (size_t)dyn[i].d_un.d_val; break;
       case DT_JMPREL:
         if (seen_jmprel) goto cleanup;
         seen_jmprel = true; jmprel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
@@ -461,7 +469,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         if (seen_pltrelsz) goto cleanup;
         seen_pltrelsz = true; jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_PLTREL:
-        if (seen_pltrel) goto cleanup;
+        if (seen_pltrel ||
+            (dyn[i].d_un.d_val != DT_REL && dyn[i].d_un.d_val != DT_RELA))
+          goto cleanup;
         seen_pltrel = true; out->pltrel_type = (int)dyn[i].d_un.d_val; break;
       case DT_RELR:
       case DT_ANDROID_RELR:
@@ -559,6 +569,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
   if (!has_dyn_null || syment != sizeof(ElfW(Sym)) ||
       (seen_rel != seen_relsz) || (seen_rela != seen_relasz) ||
+      (seen_rel != seen_relent) || (seen_rela != seen_relaent) ||
+      (seen_rel && relent != sizeof(ElfW(Rel))) ||
+      (seen_rela && relaent != sizeof(ElfW(Rela))) ||
       (seen_jmprel != seen_pltrelsz) || (seen_jmprel != seen_pltrel) ||
       (seen_init_array != seen_init_arraysz) ||
       (seen_jmprel && (jmprel_vaddr == 0 || jmprel_sz == 0)) ||
