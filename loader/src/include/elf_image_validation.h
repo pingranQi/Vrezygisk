@@ -50,6 +50,24 @@ static inline bool vex_elf_gnu_hash_bucket_valid(uint32_t bucket,
                                                  uint32_t symoffset) {
   return bucket == 0 || bucket >= symoffset;
 }
+/* Resolve a defined dynsym value without rebasing SHN_ABS symbols. */
+static inline bool vex_elf_symbol_runtime_address(uint16_t section_index,
+                                                   uint64_t value,
+                                                   uintptr_t load_bias,
+                                                   uintptr_t *out_address) {
+  if (!out_address || section_index == SHN_UNDEF) return false;
+  if (section_index == SHN_ABS) {
+    if (value > UINTPTR_MAX) return false;
+    *out_address = (uintptr_t)value;
+    return true;
+  }
+  /* Reserved section indices (COMMON, XINDEX, processor/OS ranges) need
+   * metadata this mapper does not implement; do not treat them as offsets. */
+  if (section_index >= SHN_LORESERVE || value > UINTPTR_MAX - load_bias)
+    return false;
+  *out_address = load_bias + (uintptr_t)value;
+  return true;
+}
 
 static inline bool vex_elf_power_of_two_u64(uint64_t value) {
   return value != 0 && (value & (value - 1)) == 0;
