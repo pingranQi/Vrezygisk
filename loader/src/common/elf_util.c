@@ -14,6 +14,7 @@
 #include "logging.h"
 
 #include "elf_util.h"
+#include "vexcore.h"
 
 #define SHT_GNU_HASH 0x6ffffff6
 
@@ -471,7 +472,9 @@ bool _load_symtabs(ElfImg *img) {
   return true;
 }
 
-ElfW(Addr) GnuLookup(ElfImg *restrict img, const char *name, uint32_t hash, unsigned char *sym_type) {
+
+#if !defined(__LP64__)
+static ElfW(Addr) GnuLookupLegacy(ElfImg *restrict img, const char *name, uint32_t hash, unsigned char *sym_type) {
   if (img->gnu_nbucket_ == 0 || img->gnu_bloom_size_ == 0 || !img->gnu_bloom_filter_ || !img->gnu_bucket_ || !img->gnu_chain_ || !img->dynsym_start || !img->strtab_start)
     return 0;
 
@@ -552,7 +555,7 @@ ElfW(Addr) GnuLookup(ElfImg *restrict img, const char *name, uint32_t hash, unsi
   return 0;
 }
 
-ElfW(Addr) ElfLookup(ElfImg *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type) {
+static ElfW(Addr) ElfLookupLegacy(ElfImg *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type) {
   if (img->nbucket_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym_start || !img->strtab_start)
     return 0;
 
@@ -570,6 +573,40 @@ ElfW(Addr) ElfLookup(ElfImg *restrict img, const char *restrict name, uint32_t h
   }
 
   return 0;
+}
+
+#endif
+
+ElfW(Addr) GnuLookup(ElfImg *restrict img, const char *name, uint32_t hash, unsigned char *sym_type) {
+#if defined(__LP64__)
+  if (img == NULL || img->dynsym == NULL || img->strtab == NULL ||
+      img->dynsym->sh_entsize != sizeof(ElfW(Sym)) ||
+      img->dynsym->sh_entsize == 0) return 0;
+  size_t count = img->dynsym->sh_size / img->dynsym->sh_entsize;
+  return (ElfW(Addr))vexcore_gnu_lookup(
+      (const struct vexcore_symbol *)img->dynsym_start, count,
+      (const char *)img->strtab_start, img->strtab->sh_size,
+      img->gnu_nbucket_, img->gnu_symndx_, img->gnu_bloom_size_,
+      img->gnu_shift2_, img->gnu_bloom_filter_, img->gnu_bucket_,
+      img->gnu_chain_, name, hash, sym_type);
+#else
+  return GnuLookupLegacy(img, name, hash, sym_type);
+#endif
+}
+
+ElfW(Addr) ElfLookup(ElfImg *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type) {
+#if defined(__LP64__)
+  if (img == NULL || img->dynsym == NULL || img->strtab == NULL ||
+      img->dynsym->sh_entsize != sizeof(ElfW(Sym)) ||
+      img->dynsym->sh_entsize == 0) return 0;
+  size_t count = img->dynsym->sh_size / img->dynsym->sh_entsize;
+  return (ElfW(Addr))vexcore_elf_lookup(
+      (const struct vexcore_symbol *)img->dynsym_start, count,
+      (const char *)img->strtab_start, img->strtab->sh_size,
+      img->nbucket_, img->bucket_, img->chain_, name, hash, sym_type);
+#else
+  return ElfLookupLegacy(img, name, hash, sym_type);
+#endif
 }
 
 ElfW(Addr) LinearLookup(ElfImg *img, const char *restrict name, unsigned char *sym_type) {
@@ -777,4 +814,15 @@ void *getSymbValueByPrefix(ElfImg *img, const char *prefix) {
   ElfW(Addr) address = getSymbAddressByPrefix(img, prefix);
 
   return address == 0 ? NULL : *((void **)address);
+}
+
+
+/* ELF64 PLT relocation lookup imported from VexZygisk's bounded vexcore. */
+bool getGotOffset(const char *elf, const char *symbol, uint64_t *bias, uint64_t *got_offset) {
+#if defined(__LP64__)
+  return vexcore_got_offset(elf, symbol, bias, got_offset);
+#else
+  (void)elf; (void)symbol; (void)bias; (void)got_offset;
+  return false;
+#endif
 }
