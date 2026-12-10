@@ -1005,6 +1005,15 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
     return true;
   }
 
+  /* Undefined imports support GLOBAL/WEAK only; GNU_UNIQUE needs process-wide
+   * canonicalization that this mapper does not implement. */
+  unsigned char symbol_binding = (unsigned char)(sym.st_info >> 4);
+  if (!vex_elf_undefined_symbol_binding_supported(symbol_binding)) {
+    LOGE("Unsupported undefined dynsym binding %u at index %zu",
+         (unsigned)symbol_binding, sym_idx);
+    return false;
+  }
+
   /* INFO: Undefined symbol - resolve from external libraries. */
   if (sym.st_name == 0 || sym.st_name >= info->strsz) return false;
   const char *name = &info->strtab[sym.st_name];
@@ -1079,8 +1088,13 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
     }
   }
 
-  LOGE("Failed to resolve external symbol %s", name);
+  if (symbol_binding == STB_WEAK) {
+    LOGD("Unresolved weak symbol %s resolves to zero", name);
+    *out_addr = 0;
+    return true;
+  }
 
+  LOGE("Failed to resolve external symbol %s", name);
   return false;
 }
 
