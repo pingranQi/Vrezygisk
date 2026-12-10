@@ -156,7 +156,7 @@ int main(void) {
       vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings)), 0);
   vna.hash = vex_elf_version_hash(verneed_strings + version_name_offset);
-  vna.other = 0x7f02u;
+  vna.other = 0xff02u;
   memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
   failures += expect("VERNEED: reject reserved version index",
       vex_elf_validate_verneed(verneed_blob, sizeof(verneed_blob), 1,
