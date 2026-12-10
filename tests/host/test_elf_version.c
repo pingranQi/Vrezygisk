@@ -97,5 +97,27 @@ int main(void) {
   assert(vex_elf_symbol_version_matches(false, 0, 0, 0, NULL,
       false, 0, NULL));
 
+
+  /* Bionic behavior: resolve a provider version by hash+name, or use the
+   * global index when the provider does not define the requested version. */
+  assert(vex_elf_find_verdef_or_global(def,sizeof(def),1,defstrings,
+      sizeof(defstrings),df.hash,"GLIBC_2.17",&def_index));
+  assert(def_index==3);
+  assert(vex_elf_find_verdef_or_global(def,sizeof(def),1,defstrings,
+      sizeof(defstrings),df.hash ^ 1u,"GLIBC_2.17",&def_index));
+  assert(def_index==1);
+
+  /* A provider with no VERSYM table imposes no version constraint. */
+  assert(vex_elf_bionic_version_matches(false,0,true,3));
+  /* Explicit versions compare the masked index, including hidden versions. */
+  assert(vex_elf_bionic_version_matches(true,(uint16_t)(0x8000u|3u),true,3));
+  assert(!vex_elf_bionic_version_matches(true,4u,true,3));
+  /* Missing VERDEF falls back only to VER_NDX_GLOBAL, never another version. */
+  assert(vex_elf_bionic_version_matches(true,1u,true,1));
+  assert(!vex_elf_bionic_version_matches(true,3u,true,1));
+  /* Plain lookups accept any non-hidden version, but skip hidden versions. */
+  assert(vex_elf_bionic_version_matches(true,3u,false,0));
+  assert(!vex_elf_bionic_version_matches(true,(uint16_t)(0x8000u|3u),false,0));
+
   puts("test_elf_version: all tests passed"); return 0;
 }
