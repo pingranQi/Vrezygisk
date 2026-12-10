@@ -1656,7 +1656,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
 
   /* INFO: Map non-writable PT_LOAD from file */
   for (int i = 0; i < eh.e_phnum; i++) {
-    if (phdr[i].p_type != PT_LOAD) continue;
+    if (phdr[i].p_type != PT_LOAD || phdr[i].p_memsz == 0) continue;
 
     uintptr_t seg_start = (uintptr_t)phdr[i].p_vaddr + load_bias;
     uintptr_t seg_page = page_start(seg_start, page_size);
@@ -1932,7 +1932,20 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     return false;
   }
 
-  uintptr_t remote_entry = (uintptr_t)load_bias + (uintptr_t)entry_value;
+  /* The entry symbol must resolve inside an executable PT_LOAD range. */
+  if (!vex_elf_load_contains(phdr, (size_t)eh.e_phnum,
+                             (uint64_t)entry_value, 1, PF_X) ||
+      (uint64_t)entry_value > UINTPTR_MAX - load_bias) {
+    LOGE("ELF entry symbol is outside executable PT_LOAD memory");
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+    free((void *)needed_paths);
+    elf_dyn_info_destroy(&dinfo);
+    free(phdr);
+    close(fd);
+    return false;
+  }
+
+  uintptr_t remote_entry = load_bias + (uintptr_t)entry_value;
 
   free((void *)needed_paths);
   elf_dyn_info_destroy(&dinfo);
