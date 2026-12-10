@@ -22,6 +22,8 @@ int main(void) {
   assert(vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
   df.index=1; memcpy(def,&df,sizeof(df));
   assert(!vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
+  df.flags=1; memcpy(def,&df,sizeof(df));
+  assert(vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
   uint16_t vs[]={0,1,2,(uint16_t)(0x8000u|2u)};
   assert(vex_elf_validate_versym(vs,sizeof(vs),4));
   assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,4));
