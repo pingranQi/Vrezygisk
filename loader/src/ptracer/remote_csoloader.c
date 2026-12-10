@@ -417,6 +417,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   if ((relr_vaddr == 0) != (relr_sz == 0) ||
+      relr_sz > (16u * 1024u * 1024u) ||
       (relr_sz != 0 && (relr_ent != sizeof(ElfW(Addr)) ||
                         relr_sz % sizeof(ElfW(Addr)) != 0 ||
                         !vaddr_range_to_offset(phdr, eh->e_phnum, relr_vaddr,
@@ -580,7 +581,8 @@ static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const cha
     if (sym.st_name == 0 || sym.st_name >= info->strsz) continue;
 
     const char *name = &info->strtab[sym.st_name];
-    if (strcmp(name, sym_name) != 0 || sym.st_shndx == SHN_UNDEF) continue;
+    if (!memchr(name, '\0', info->strsz - sym.st_name) ||
+        strcmp(name, sym_name) != 0 || sym.st_shndx == SHN_UNDEF) continue;
 
     *out_value = sym.st_value;
 
@@ -606,8 +608,12 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
                                 const char *const *needed_paths, uintptr_t load_bias,
                                 size_t sym_idx, uintptr_t *out_addr) {
   ElfW(Sym) sym;
+  if (sym_idx >= info->nsyms ||
+      sym_idx > (SIZE_MAX - (size_t)info->symtab_off) / info->syment)
+    return false;
 
-  if (!read_loop_offset(fd, &sym, sizeof(sym), info->symtab_off + (off_t)(sym_idx * info->syment)))
+  if (!read_loop_offset(fd, &sym, sizeof(sym),
+                        info->symtab_off + (off_t)(sym_idx * info->syment)))
     return false;
 
   /* INFO: Defined symbol - use load_bias + value */
@@ -621,7 +627,9 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
   if (sym.st_name == 0 || sym.st_name >= info->strsz) return false;
 
   const char *name = &info->strtab[sym.st_name];
-  if (!name || !*name) return false;
+  if (!name || !*name ||
+      !memchr(name, '\0', info->strsz - sym.st_name))
+    return false;
 
   /* TODO: In CSOLoader, they're optional. Since it's broken to solve those *ATM*, just bypass. */
   if (strcmp(name, "__register_frame") == 0 || strcmp(name, "__deregister_frame") == 0) {
@@ -1377,6 +1385,15 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       if (off >= dinfo.strsz) continue;
 
       const char *soname = &dinfo.strtab[off];
+      if (!memchr(soname, '\0', dinfo.strsz - off)) {
+        LOGE("DT_NEEDED[%zu] is not terminated within DT_STRTAB", i);
+        cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+        free((void *)needed_paths);
+        elf_dyn_info_destroy(&dinfo);
+        free(phdr);
+        close(fd);
+        return false;
+      }
       needed_paths[i] = find_remote_module_path(remote_map, soname);
     }
   }
