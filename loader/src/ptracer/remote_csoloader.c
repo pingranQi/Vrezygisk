@@ -131,6 +131,16 @@ static long remote_mmap_offset_arg(off_t file_offset, size_t page_size) {
   #endif
 }
 
+
+/* Zero a remote range while the new mapping is temporarily writable. */
+static bool zero_remote_range(int pid, uintptr_t address, size_t length) {
+  if (length == 0) return true;
+  void *zeros = calloc(1, length);
+  if (!zeros) return false;
+  ssize_t written = write_proc(pid, address, zeros, length);
+  free(zeros);
+  return written == (ssize_t)length;
+}
 /* INFO: Parse ELF headers and compute the total mapping size for PT_LOAD segments. */
 static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
                                 ElfW(Phdr) **out_phdr, ElfW(Addr) *out_min_vaddr,
@@ -1624,7 +1634,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       off_t seg_offset = (off_t)phdr[i].p_offset;
       off_t file_page_offset = (off_t)page_start((uintptr_t)seg_offset, page_size);
       uintptr_t file_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_filesz + load_bias;
-      uintptr_t file_page_end = page_end(file_end, page_size);
+      uintptr_t file_page_end = phdr[i].p_filesz > 0
+          ? page_end(file_end, page_size) : seg_page;
 
       if (phdr[i].p_filesz > 0) {
 
@@ -1648,22 +1659,14 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           return false;
         }
 
-        /* INFO: Zero-fill the tail of the last page (p_memsz - p_filesz within page). */
-        if (file_page_end > file_end) {
-          size_t tail_len = (size_t)(file_page_end - file_end);
-          char *zeros = (char *)calloc(1, tail_len);
-          if (!zeros || write_proc(pid, file_end, zeros, tail_len) != (ssize_t)tail_len) {
-            LOGE("Failed to zero tail for phdr %d", i);
-
-            if (zeros) free(zeros);
-            cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
-            free(phdr);
-            close(fd);
-
-            return false;
-          }
-
-          free(zeros);
+        /* Zero the file-backed page tail before final protections. */
+        if (file_page_end > file_end &&
+            !zero_remote_range(pid, file_end, (size_t)(file_page_end - file_end))) {
+          LOGE("Failed to zero tail for phdr %d", i);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+          free(phdr);
+          close(fd);
+          return false;
         }
       }
 
@@ -1692,7 +1695,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       off_t seg_offset = (off_t)phdr[i].p_offset;
       off_t file_page_offset = (off_t)page_start((uintptr_t)seg_offset, page_size);
       uintptr_t file_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_filesz + load_bias;
-      uintptr_t file_page_end = page_end(file_end, page_size);
+      uintptr_t file_page_end = phdr[i].p_filesz > 0
+          ? page_end(file_end, page_size) : seg_page;
 
       if (phdr[i].p_filesz > 0) {
 
@@ -1713,6 +1717,15 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           free(phdr);
           close(fd);
 
+          return false;
+        }
+        /* Read-only PT_LOADs require identical file-tail zero-fill semantics. */
+        if (file_page_end > file_end &&
+            !zero_remote_range(pid, file_end, (size_t)(file_page_end - file_end))) {
+          LOGE("Failed to zero non-writable PT_LOAD tail for phdr %d", i);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+          free(phdr);
+          close(fd);
           return false;
         }
       }
