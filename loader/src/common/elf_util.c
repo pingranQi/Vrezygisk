@@ -261,7 +261,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     if (shstrtab_hdr->sh_type != SHT_STRTAB ||
         shstrtab_hdr->sh_size == 0 ||
         shstrtab_hdr->sh_size > SIZE_MAX ||
-        !vex_elf_file_range_valid((uint64_t)img->size, (uint64_t)shstrtab_hdr->sh_offset,
+        !vex_vex_elf_file_range_valid((uint64_t)img->size, (uint64_t)shstrtab_hdr->sh_offset,
                               (uint64_t)shstrtab_hdr->sh_size)) {
       LOGE("Invalid section-name string table in %s", elf);
       ElfImg_destroy(img);
@@ -278,7 +278,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     for (int i = 0; i < img->header->e_shnum; i++, shoff += sizeof(ElfW(Shdr))) {
       ElfW(Shdr) *section_h = (ElfW(Shdr *))shoff;
       if (section_h->sh_type != SHT_NOBITS &&
-          !elf_file_range_valid(img->size, (uint64_t)section_h->sh_offset,
+          !vex_elf_file_range_valid(img->size, (uint64_t)section_h->sh_offset,
                                 (uint64_t)section_h->sh_size)) {
         LOGE("Section %d exceeds file bounds in %s", i, elf);
         ElfImg_destroy(img);
@@ -292,7 +292,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       }
       char *sname = "<?>";
       if (section_str && section_h->sh_name < section_str_size &&
-          memchr(section_str + section_h->sh_name, '\\0',
+          memchr(section_str + section_h->sh_name, '\0',
                  section_str_size - section_h->sh_name) != NULL)
         sname = section_str + section_h->sh_name;
       size_t entsize = section_h->sh_entsize;
