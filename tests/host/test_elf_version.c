@@ -8,7 +8,8 @@
 #include "vex_elf_version.h"
 int main(void) {
   const char strings[] = "\0libc.so\0GLIBC_2.17\0VER_1\0";
-  struct vex_elf_vernaux na = { .hash=0x1234, .other=2, .name=9, .next=0 };
+  struct vex_elf_vernaux na = { .hash=0, .other=2, .name=9, .next=0 };
+  na.hash = vex_elf_version_hash(strings + na.name);
   struct vex_elf_verneed nd = { .version=1, .count=1, .file=1, .aux=sizeof(nd), .next=0 };
   uint8_t need[sizeof(nd)+sizeof(na)];
   memcpy(need,&nd,sizeof(nd)); memcpy(need+sizeof(nd),&na,sizeof(na));
@@ -16,7 +17,8 @@ int main(void) {
   na.name=UINT32_MAX; memcpy(need+sizeof(nd),&na,sizeof(na));
   assert(!vex_elf_validate_verneed(need,sizeof(need),1,strings,sizeof(strings)));
   struct vex_elf_verdaux da = { .name=20, .next=0 };
-  struct vex_elf_verdef df = { .version=1, .index=2, .count=1, .hash=0x4321, .aux=sizeof(df), .next=0 };
+  struct vex_elf_verdef df = { .version=1, .index=2, .count=1, .hash=0, .aux=sizeof(df), .next=0 };
+  df.hash = vex_elf_version_hash(strings + da.name);
   uint8_t def[sizeof(df)+sizeof(da)];
   memcpy(def,&df,sizeof(df)); memcpy(def+sizeof(df),&da,sizeof(da));
   assert(vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
@@ -36,16 +38,16 @@ int main(void) {
   na.name=9; memcpy(need+sizeof(nd),&na,sizeof(na));
   struct vex_elf_version_requirement req;
   assert(vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),2,&req));
-  assert(req.file_offset==1 && req.name_offset==9 && req.hash==0x1234);
+  assert(req.file_offset==1 && req.name_offset==9 && req.hash==na.hash);
   assert(!vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),3,&req));
   const char defstrings[] = "\0libc.so\0GLIBC_2.17\0VER_1\0";
-  df.index=3; df.flags=0; df.hash=0x1234; da.name=9;
+  df.index=3; df.flags=0; da.name=9; df.hash=vex_elf_version_hash(defstrings + da.name);
   memcpy(def,&df,sizeof(df)); memcpy(def+sizeof(df),&da,sizeof(da));
   uint16_t def_index=0;
   assert(vex_elf_find_verdef(def,sizeof(def),1,defstrings,sizeof(defstrings),
-                             0x1234,"GLIBC_2.17",&def_index));
+                             df.hash,"GLIBC_2.17",&def_index));
   assert(def_index==3);
   assert(!vex_elf_find_verdef(def,sizeof(def),1,defstrings,sizeof(defstrings),
-                              0x9999,"GLIBC_2.17",&def_index));
+                              df.hash ^ 1u,"GLIBC_2.17",&def_index));
   puts("test_elf_version: all tests passed"); return 0;
 }
