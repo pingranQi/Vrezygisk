@@ -35,6 +35,26 @@
 #endif
 
 #define VEX_ELF_MAX_PHDRS 4096u
+#ifndef STT_GNU_IFUNC
+  #define STT_GNU_IFUNC 10
+#endif
+
+/* This mapper has no per-thread TLS module registration or IFUNC resolver. */
+static inline bool vex_elf_symbol_type_supported(unsigned char type) {
+  return type != STT_TLS && type != STT_GNU_IFUNC;
+}
+
+static inline bool vex_elf_has_pt_tls(const ElfW(Phdr) *phdr, size_t phnum) {
+  if (!phdr && phnum != 0) return true;
+  for (size_t i = 0; i < phnum; ++i)
+    if (phdr[i].p_type == PT_TLS) return true;
+  return false;
+}
+
+/* All architecture-specific R_*_NONE relocation encodings use type zero. */
+static inline bool vex_elf_relocation_is_noop(unsigned int type) {
+  return type == 0;
+}
 
 #ifndef PT_GNU_RELRO
   #define PT_GNU_RELRO 0x6474e552
