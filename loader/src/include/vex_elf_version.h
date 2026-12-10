@@ -18,6 +18,19 @@ struct vex_elf_vernaux { uint32_t hash; uint16_t flags, other; uint32_t name, ne
 static inline bool vex_elf_version_string(const char *s, size_t n, uint32_t o) {
   return s && o < n && memchr(s + o, '\0', n - o) != NULL;
 }
+static inline bool vex_elf_versym_index(const void *data, size_t size,
+                                        size_t symbol_count, size_t symbol_index,
+                                        uint16_t *out_index, bool *out_hidden) {
+  if (!data || !out_index || !out_hidden || symbol_index >= symbol_count ||
+      symbol_count > SIZE_MAX / sizeof(uint16_t) ||
+      size != symbol_count * sizeof(uint16_t))
+    return false;
+  uint16_t raw;
+  memcpy(&raw, (const uint8_t *)data + symbol_index * sizeof(raw), sizeof(raw));
+  *out_index = raw & 0x7fffu;
+  *out_hidden = (raw & 0x8000u) != 0;
+  return true;
+}
 static inline bool vex_elf_validate_versym(const void *data, size_t size, size_t count) {
   return (data || size == 0) && count <= VEX_ELF_VERSION_MAX_COUNT &&
          count <= SIZE_MAX / sizeof(uint16_t) && size == count * sizeof(uint16_t);
