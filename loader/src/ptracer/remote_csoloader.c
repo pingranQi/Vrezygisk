@@ -172,7 +172,8 @@ static bool vaddr_range_to_offset(const ElfW(Phdr) *phdr, size_t phnum,
   for (size_t i = 0; i < phnum; ++i) {
     if (phdr[i].p_type != PT_LOAD || vaddr < phdr[i].p_vaddr) continue;
     uint64_t delta = (uint64_t)vaddr - (uint64_t)phdr[i].p_vaddr;
-    if (!vex_elf_range_u64((uint64_t)phdr[i].p_filesz, delta, (uint64_t)size) ||
+    if ((uint64_t)phdr[i].p_offset > (uint64_t)INT64_MAX ||
+        !vex_elf_range_u64((uint64_t)phdr[i].p_filesz, delta, (uint64_t)size) ||
         delta > (uint64_t)INT64_MAX - (uint64_t)phdr[i].p_offset)
       continue;
     *out_off = (off_t)((uint64_t)phdr[i].p_offset + delta);
