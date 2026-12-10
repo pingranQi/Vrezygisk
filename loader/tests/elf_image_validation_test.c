@@ -83,6 +83,12 @@ int main(void) {
   failures += expect("VERNEED: valid hash and needed library",
       vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings), needed_offsets, 1), 1);
+  struct vex_elf_version_requirement requirement;
+  failures += expect("VERNEED: resolve unique version index",
+      vex_elf_find_verneed(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings), 2, &requirement) &&
+          requirement.file_offset == 0 && requirement.name_offset == version_name_offset &&
+          requirement.index == 2, 1);
   failures += expect("VERNEED: reject non-DT_NEEDED vn_file",
       vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings), needed_offsets, 0), 0);
@@ -111,6 +117,17 @@ int main(void) {
   failures += expect("VERDEF: valid primary-name hash",
       vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
           verdef_strings, sizeof(verdef_strings)), 1);
+  uint16_t defined_index = 0;
+  failures += expect("VERDEF: resolve exact name and hash",
+      vex_elf_find_verdef(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings), vd.hash, "VER_1", &defined_index) &&
+          defined_index == 2, 1);
+  vd.hash ^= 1u;
+  memcpy(verdef_blob, &vd, sizeof(vd));
+  failures += expect("VERDEF: reject mismatched primary-name hash",
+      vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings)), 0);
+  vd.hash = vex_elf_version_hash(verdef_strings);
   vd.flags = 1u;
   memcpy(verdef_blob, &vd, sizeof(vd));
   failures += expect("VERDEF: reject BASE flag on non-base index",
