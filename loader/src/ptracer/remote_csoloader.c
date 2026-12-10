@@ -973,6 +973,88 @@ cleanup:
   return success;
 }
 
+/* Cross-check every versioned dynsym entry against the correct local
+ * VERNEED (undefined) or VERDEF (defined) index namespace. This is metadata
+ * validation only; provider-side version selection remains fail-closed. */
+static bool validate_dynsym_version_indices(int fd,
+                                            const struct elf_dyn_info *info) {
+  if (info->versym_sz == 0) return true;
+  if (info->versym_sz != info->nsyms * sizeof(uint16_t) ||
+      info->nsyms > SIZE_MAX / info->syment)
+    return false;
+
+  const size_t symtab_size = info->nsyms * info->syment;
+  uint8_t *symtab = (uint8_t *)malloc(symtab_size);
+  uint16_t *versym = (uint16_t *)malloc(info->versym_sz);
+  uint8_t *verneed = NULL, *verdef = NULL;
+  uint8_t *need_indices = (uint8_t *)calloc(0x8000u, 1);
+  uint8_t *def_indices = (uint8_t *)calloc(0x8000u, 1);
+  bool ok = false;
+
+  if (!symtab || !versym || !need_indices || !def_indices ||
+      !read_loop_offset(fd, symtab, symtab_size, info->symtab_off) ||
+      !read_loop_offset(fd, versym, info->versym_sz, info->versym_off))
+    goto cleanup;
+
+  if (info->verneed_count != 0) {
+    if (info->verneed_sz == 0) goto cleanup;
+    verneed = (uint8_t *)malloc(info->verneed_sz);
+    if (!verneed ||
+        !read_loop_offset(fd, verneed, info->verneed_sz, info->verneed_off) ||
+        !vex_elf_collect_verneed_indices(verneed, info->verneed_sz,
+            info->verneed_count, info->strtab, info->strsz,
+            need_indices, 0x8000u))
+      goto cleanup;
+  }
+  if (info->verdef_count != 0) {
+    if (info->verdef_sz == 0) goto cleanup;
+    verdef = (uint8_t *)malloc(info->verdef_sz);
+    if (!verdef ||
+        !read_loop_offset(fd, verdef, info->verdef_sz, info->verdef_off) ||
+        !vex_elf_collect_verdef_indices(verdef, info->verdef_sz,
+            info->verdef_count, info->strtab, info->strsz,
+            def_indices, 0x8000u))
+      goto cleanup;
+  }
+
+  for (size_t i = 0; i < info->nsyms; ++i) {
+    ElfW(Sym) sym;
+    uint16_t version_index = 0;
+    bool hidden = false;
+    memcpy(&sym, symtab + i * info->syment, sizeof(sym));
+    if (!vex_elf_versym_index(versym, info->versym_sz, info->nsyms, i,
+                              &version_index, &hidden))
+      goto cleanup;
+    (void)hidden;
+
+    /* dynsym[0] is the mandatory all-zero null symbol. */
+    if (i == 0) continue;
+
+    if (sym.st_shndx == SHN_UNDEF) {
+      if (version_index == 0 ||
+          (version_index > 1 && !need_indices[version_index])) {
+        LOGE("Undefined dynsym[%zu] references missing VERNEED index %u",
+             i, (unsigned)version_index);
+        goto cleanup;
+      }
+    } else if (version_index > 1 && !def_indices[version_index]) {
+      LOGE("Defined dynsym[%zu] references missing VERDEF index %u",
+           i, (unsigned)version_index);
+      goto cleanup;
+    }
+  }
+
+  ok = true;
+cleanup:
+  free(symtab);
+  free(versym);
+  free(verneed);
+  free(verdef);
+  free(need_indices);
+  free(def_indices);
+  return ok;
+}
+
 /* INFO: Look up a symbol by name in the dynamic symbol table. */
 static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const char *sym_name, ElfW(Addr) *out_value) {
   for (size_t i = 0; i < info->nsyms; i++) {
@@ -1994,6 +2076,15 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    return false;
+  }
+
+  if (!validate_dynsym_version_indices(fd, &dinfo)) {
+    LOGE("DT_VERSYM indices do not match VERNEED/VERDEF records");
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+    elf_dyn_info_destroy(&dinfo);
+    free(phdr);
+    close(fd);
     return false;
   }
 
