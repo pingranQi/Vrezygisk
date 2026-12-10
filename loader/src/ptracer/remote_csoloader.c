@@ -21,6 +21,17 @@
 
 #include "socket_utils.h"
 
+#ifndef DT_INIT
+  #define DT_INIT 12
+#endif
+#ifndef DT_INIT_ARRAY
+  #define DT_INIT_ARRAY 25
+#endif
+#ifndef DT_INIT_ARRAYSZ
+  #define DT_INIT_ARRAYSZ 27
+#endif
+
+
 #ifndef ALIGN_DOWN
   #define ALIGN_DOWN(x, a) ((x) & ~((a)-1))
 #endif
@@ -34,6 +45,27 @@ static uintptr_t page_start(uintptr_t addr, size_t page_size) {
 
 static uintptr_t page_end(uintptr_t addr, size_t page_size) {
   return ALIGN_DOWN(addr + page_size - 1, page_size);
+}
+
+/* Raw Linux syscalls return -errno in [-4095, -1], not only -1. */
+static bool is_remote_syscall_err(long ret) {
+  return ret < 0 && ret >= -4095;
+}
+
+/* Release a partially built remote image on every loader failure path. */
+static void cleanup_remote_mapping(int pid, struct user_regs_struct *regs,
+                                   uintptr_t syscall_gadget, uintptr_t remote_base,
+                                   size_t map_size, long remote_fd) {
+  long args[2];
+  if (remote_fd >= 0) {
+    args[0] = remote_fd;
+    remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+  }
+  if (remote_base != 0) {
+    args[0] = (long)remote_base;
+    args[1] = (long)map_size;
+    remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+  }
 }
 
 static long remote_mmap_offset_arg(off_t file_offset, size_t page_size) {
@@ -161,6 +193,10 @@ struct elf_dyn_info {
   size_t jmprel_sz;
   int pltrel_type;
 
+  ElfW(Addr) init_vaddr;
+  ElfW(Addr) init_array_vaddr;
+  size_t init_array_sz;
+
   size_t syment;
   size_t strsz;
   size_t nsyms;
@@ -264,6 +300,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       case DT_PLTRELSZ:  jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_PLTREL:    out->pltrel_type = (int)dyn[i].d_un.d_val; break;
       case DT_GNU_HASH:  gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_INIT:      out->init_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_INIT_ARRAY: out->init_array_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_INIT_ARRAYSZ: out->init_array_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_NEEDED: {
         if (needed_str_offsets && needed_i < needed_count)
           needed_str_offsets[needed_i++] = (size_t)dyn[i].d_un.d_val;
@@ -681,6 +720,63 @@ static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
   return true;
 }
 
+/* Run constructors only after relocations and final page protections are in place. */
+static void run_init_functions(int pid, struct user_regs_struct *regs,
+                               struct maps_info *remote_map,
+                               const struct elf_dyn_info *info, uintptr_t load_bias) {
+  struct user_regs_struct saved = *regs;
+  void *return_addr = find_module_return_addr(remote_map, "libc.so");
+
+  if (!return_addr) {
+    LOGE("Failed to find a return address in libc.so, skipping library initializers");
+    return;
+  }
+
+  size_t count = 0;
+  if (info->init_array_vaddr && info->init_array_sz) {
+    count = info->init_array_sz / sizeof(ElfW(Addr));
+    if (count > 4096) {
+      LOGW("DT_INIT_ARRAY declares %zu entries, clamping to 4096", count);
+      count = 4096;
+    }
+  }
+
+  if (info->init_vaddr) {
+    uintptr_t fn = load_bias + (uintptr_t)info->init_vaddr;
+    LOGD("calling DT_INIT at %p", (void *)fn);
+    remote_call(pid, regs, fn, (uintptr_t)return_addr, NULL, 0);
+    bool faulted = (uintptr_t)regs->REG_IP != (uintptr_t)return_addr;
+    *regs = saved;
+    if (faulted) {
+      LOGE("DT_INIT faulted, skipping remaining initializers");
+      return;
+    }
+  }
+
+  for (size_t i = 0; i < count; i++) {
+    uintptr_t slot = load_bias + (uintptr_t)info->init_array_vaddr + i * sizeof(ElfW(Addr));
+    ElfW(Addr) fn_value = 0;
+    if (read_proc(pid, slot, &fn_value, sizeof(fn_value)) != (ssize_t)sizeof(fn_value)) {
+      LOGE("Failed to read DT_INIT_ARRAY entry %zu at %p", i, (void *)slot);
+      break;
+    }
+    if (!fn_value) continue;
+
+    uintptr_t fn = (uintptr_t)fn_value;
+    LOGD("calling DT_INIT_ARRAY[%zu] at %p", i, (void *)fn);
+    remote_call(pid, regs, fn, (uintptr_t)return_addr, NULL, 0);
+    bool faulted = (uintptr_t)regs->REG_IP != (uintptr_t)return_addr;
+    *regs = saved;
+    if (faulted) {
+      LOGE("DT_INIT_ARRAY[%zu] faulted, stopping initializers", i);
+      break;
+    }
+  }
+
+  *regs = saved;
+}
+
+
 bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *regs,
                                              struct maps_info *remote_map, struct maps_info *local_map,
                                              const char *lib_path, uintptr_t *out_base,
@@ -801,9 +897,9 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   args[4] = -1;
   args[5] = 0;
 
-  uintptr_t remote_base = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-  if (!remote_base || remote_base == (uintptr_t)MAP_FAILED) {
-    LOGE("remote mmap reserve failed: %p", (void *)remote_base);
+  long remote_base_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+  if (remote_base_ret == 0 || is_remote_syscall_err(remote_base_ret)) {
+    LOGE("remote mmap reserve failed: %ld", remote_base_ret);
 
 
     args[0] = remote_fd;
@@ -814,6 +910,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
 
     return false;
   }
+  uintptr_t remote_base = (uintptr_t)remote_base_ret;
 
 #ifdef __LP64__
   if (remote_base < min_addr) {
@@ -875,14 +972,12 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = remote_fd;
         args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
 
-        uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
+        long seg_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (seg_map_ret == 0 || is_remote_syscall_err(seg_map_ret)) {
           LOGE("remote mmap writable file-backed segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -897,6 +992,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
             LOGE("Failed to zero tail for phdr %d", i);
 
             if (zeros) free(zeros);
+            cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
             free(phdr);
             close(fd);
 
@@ -916,14 +1012,12 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = -1;
         args[5] = 0;
 
-        uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
+        long bss_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (bss_map_ret == 0 || is_remote_syscall_err(bss_map_ret)) {
           LOGE("remote mmap bss segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -946,14 +1040,12 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = remote_fd;
         args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
 
-        uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
+        long seg_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (seg_map_ret == 0 || is_remote_syscall_err(seg_map_ret)) {
           LOGE("remote mmap file-backed segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -970,14 +1062,12 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = -1;
         args[5] = 0;
 
-        uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
+        long bss_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (bss_map_ret == 0 || is_remote_syscall_err(bss_map_ret)) {
           LOGE("remote mmap bss segment failed for phdr %d", i);
 
 
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+          cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
           free(phdr);
           close(fd);
 
@@ -993,23 +1083,30 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     if (phdr[i].p_flags & PF_W) prot |= PROT_WRITE;
     if (phdr[i].p_flags & PF_X) prot |= PROT_EXEC;
 
-    if (segs_count < (sizeof(segs) / sizeof(segs[0]))) {
-      segs[segs_count].addr = seg_page;
-      segs[segs_count].len = seg_page_len;
-      segs[segs_count].final_prot = prot;
-      segs_count++;
+    if (segs_count >= (sizeof(segs) / sizeof(segs[0]))) {
+      LOGE("Too many PT_LOAD segments (over %zu)", sizeof(segs) / sizeof(segs[0]));
+      cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+      free(phdr);
+      close(fd);
+      return false;
     }
+
+    segs[segs_count].addr = seg_page;
+    segs[segs_count].len = seg_page_len;
+    segs[segs_count].final_prot = prot;
+    segs_count++;
   }
 
 
   args[0] = remote_fd;
-
   remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+  remote_fd = -1;
 
   struct elf_dyn_info dinfo;
   if (!elf_load_dyn_info(fd, &eh, phdr, &dinfo)) {
     LOGE("Failed to load ELF dynamic info");
 
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
     free(phdr);
     close(fd);
 
@@ -1022,6 +1119,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     if (!needed_paths) {
       LOGE("Failed to allocate memory for needed paths");
 
+      cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
       elf_dyn_info_destroy(&dinfo);
       free(phdr);
       close(fd);
@@ -1043,6 +1141,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   if (!apply_relocations(pid, fd, &dinfo, local_map, remote_map, needed_paths, load_bias)) {
     LOGE("Failed to apply relocations");
 
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
     free((void *)needed_paths);
     elf_dyn_info_destroy(&dinfo);
     free(phdr);
@@ -1063,10 +1162,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       LOGE("Failed to set final protections for segment at %p: %ld", (void *)segs[i].addr, mp_ret);
 
 
-      args[0] = (long)remote_base;
-      args[1] = (long)map_size;
-
-      remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+      cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
 
       free((void *)needed_paths);
       elf_dyn_info_destroy(&dinfo);
@@ -1077,10 +1173,14 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     }
   }
 
+  /* ELF constructors must run after relocation/protection and before module entry. */
+  run_init_functions(pid, regs, remote_map, &dinfo, load_bias);
+
   ElfW(Addr) entry_value = 0;
   if (!find_dynsym_value(fd, &dinfo, "entry", &entry_value)) {
     LOGE("Failed to resolve entry from ELF dynsym");
 
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
     free((void *)needed_paths);
     elf_dyn_info_destroy(&dinfo);
     free(phdr);

@@ -7,7 +7,18 @@ TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 
 CC_BIN=${CC:-cc}
-CFLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer"
+CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer"
+
+# P0: bounds-checked ELF hash lookup and ELF64 PLT/GOT relocation parsing.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/loader/src/include" \
+  "$ROOT_DIR/loader/src/common/vexcore.c" \
+  "$ROOT_DIR/tests/host/test_vexcore.c" -o "$TMP_DIR/test_vexcore"
+"$TMP_DIR/test_vexcore"
+
+# P0: parser fixtures for mountinfo tokenization and escaped paths.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
+  "$ROOT_DIR/tests/host/test_mountinfo_parser.c" -o "$TMP_DIR/test_mountinfo_parser"
+"$TMP_DIR/test_mountinfo_parser"
 
 build_and_run() {
   name=$1

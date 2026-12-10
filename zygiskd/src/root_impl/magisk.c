@@ -88,14 +88,13 @@ bool magisk_uid_should_umount(const char *const process) {
   return result[0] != '\0';
 }
 
-bool magisk_uid_is_manager(uid_t uid) {
+enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
   const char *const argv[] = { "magisk", "--sqlite", "select value from strings where key=\"requester\" limit 1", NULL };
 
   char output[128];
   if (!exec_command(output, sizeof(output), (const char *)path_to_magisk, argv)) {
     LOGE("Failed to execute magisk binary: %s", strerror(errno));
-
-    return false;
+    return UID_MANAGER_UNKNOWN;
   }
 
   char pkg[NAME_MAX + 1] = "com.topjohnwu.magisk";
@@ -105,9 +104,8 @@ bool magisk_uid_is_manager(uid_t uid) {
   uid_t manager_uid = uid_from_pkg(pkg);
   if (!manager_uid) {
     LOGE("Failed to retrieve uid for %s", pkg);
-
-    return false;
+    return UID_MANAGER_UNKNOWN;
   }
 
-  return manager_uid == APP_ID(uid);
+  return manager_uid == APP_ID(uid) ? UID_MANAGER_YES : UID_MANAGER_NO;
 }
