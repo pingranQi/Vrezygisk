@@ -742,6 +742,18 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         LOGE("Failed to read DT_GNU_HASH bucket %u", b);
         goto cleanup;
       }
+      /*
+       * A non-empty GNU hash bucket must begin at or after symoffset.
+       * Otherwise the bucket points into the unhashed dynsym prefix.
+       */
+      if (!vex_elf_gnu_hash_bucket_valid(bucket, symoffset)) {
+        LOGE("DT_GNU_HASH bucket %u points before symoffset", b);
+        goto cleanup;
+      }
+      if (bucket > 1048576u) {
+        LOGE("DT_GNU_HASH bucket %u exceeds supported symbol limit", b);
+        goto cleanup;
+      }
       if (bucket > max_bucket) max_bucket = bucket;
     }
 
