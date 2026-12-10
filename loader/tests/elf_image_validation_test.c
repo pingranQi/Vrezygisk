@@ -88,6 +88,12 @@ int main(void) {
       vex_elf_symbol_type_supported(STT_GNU_IFUNC), 0);
   failures += expect("dynsym: accept ordinary function type",
       vex_elf_symbol_type_supported(STT_FUNC), 1);
+  failures += expect("dynsym: accept global undefined binding",
+      vex_elf_undefined_symbol_binding_supported(STB_GLOBAL), 1);
+  failures += expect("dynsym: accept weak undefined binding",
+      vex_elf_undefined_symbol_binding_supported(STB_WEAK), 1);
+  failures += expect("dynsym: reject local undefined binding",
+      vex_elf_undefined_symbol_binding_supported(STB_LOCAL), 0);
   failures += expect("relocation: R_*_NONE is a no-op",
       vex_elf_relocation_is_noop(0), 1);
   failures += expect("relocation: nonzero type is not a no-op",
