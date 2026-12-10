@@ -33,6 +33,7 @@ int main(void) {
   assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,4));
   assert(!vex_elf_validate_versym(NULL,0,1));
 
+  na.name=9; memcpy(need+sizeof(nd),&na,sizeof(na));
   struct vex_elf_version_requirement req;
   assert(vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),2,&req));
   assert(req.file_offset==1 && req.name_offset==9 && req.hash==0x1234);
