@@ -24,6 +24,7 @@
 #include "elf_image_validation.h"
 #include "vex_relr_decoder.h"
 #include "vex_aps2_decoder.h"
+#include "vex_elf_version.h"
 
 #ifndef DT_RELR
   #define DT_RELR 36
@@ -54,6 +55,22 @@
 #endif
 #ifndef DT_ANDROID_RELASZ
   #define DT_ANDROID_RELASZ 0x60000012
+#endif
+
+#ifndef DT_VERSYM
+  #define DT_VERSYM 0x6ffffff0
+#endif
+#ifndef DT_VERDEF
+  #define DT_VERDEF 0x6ffffffc
+#endif
+#ifndef DT_VERDEFNUM
+  #define DT_VERDEFNUM 0x6ffffffd
+#endif
+#ifndef DT_VERNEED
+  #define DT_VERNEED 0x6ffffffe
+#endif
+#ifndef DT_VERNEEDNUM
+  #define DT_VERNEEDNUM 0x6fffffff
 #endif
 
 #ifndef DT_INIT
@@ -184,6 +201,24 @@ static bool vaddr_range_to_offset(const ElfW(Phdr) *phdr, size_t phnum,
   return false;
 }
 
+static bool vaddr_available_to_offset(const ElfW(Phdr) *phdr, size_t phnum,
+                                      ElfW(Addr) vaddr, off_t *out_off,
+                                      size_t *out_available) {
+  for (size_t i = 0; i < phnum; ++i) {
+    if (phdr[i].p_type != PT_LOAD || vaddr < phdr[i].p_vaddr) continue;
+    uint64_t delta = (uint64_t)vaddr - (uint64_t)phdr[i].p_vaddr;
+    if (delta >= (uint64_t)phdr[i].p_filesz ||
+        (uint64_t)phdr[i].p_offset > (uint64_t)INT64_MAX ||
+        delta > (uint64_t)INT64_MAX - (uint64_t)phdr[i].p_offset) continue;
+    uint64_t available = (uint64_t)phdr[i].p_filesz - delta;
+    if (available > SIZE_MAX) continue;
+    *out_off = (off_t)((uint64_t)phdr[i].p_offset + delta);
+    *out_available = (size_t)available;
+    return true;
+  }
+  return false;
+}
+
 /* INFO: Find the full path of a loaded module by its soname in remote maps. */
 static const char *find_remote_module_path(struct maps_info *remote_map, const char *soname) {
   for (size_t i = 0; i < remote_map->length; i++) {
@@ -228,6 +263,14 @@ struct elf_dyn_info {
   size_t syment;
   size_t strsz;
   size_t nsyms;
+  off_t versym_off;
+  size_t versym_sz;
+  off_t verneed_off;
+  size_t verneed_sz;
+  size_t verneed_count;
+  off_t verdef_off;
+  size_t verdef_sz;
+  size_t verdef_count;
 
   char *strtab;
   size_t needed_count;
@@ -311,6 +354,10 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   bool seen_android_rela_ptr = false, seen_android_rela_size = false;
   size_t strsz = 0;
   size_t syment = 0;
+  ElfW(Addr) versym_vaddr = 0, verneed_vaddr = 0, verdef_vaddr = 0;
+  size_t verneed_count = 0, verdef_count = 0;
+  bool seen_versym = false, seen_verneed = false, seen_verneed_count = false;
+  bool seen_verdef = false, seen_verdef_count = false;
 
   size_t needed_count = 0;
   for (size_t i = 0; i < dyn_count; i++) {
@@ -379,6 +426,31 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         if (seen_android_rela_size) goto cleanup;
         seen_android_rela_size = true;
         android_rela_sz = (size_t)dyn[i].d_un.d_val;
+        break;
+      case DT_VERSYM:
+        if (seen_versym) goto cleanup;
+        seen_versym = true;
+        versym_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr;
+        break;
+      case DT_VERNEED:
+        if (seen_verneed) goto cleanup;
+        seen_verneed = true;
+        verneed_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr;
+        break;
+      case DT_VERNEEDNUM:
+        if (seen_verneed_count) goto cleanup;
+        seen_verneed_count = true;
+        verneed_count = (size_t)dyn[i].d_un.d_val;
+        break;
+      case DT_VERDEF:
+        if (seen_verdef) goto cleanup;
+        seen_verdef = true;
+        verdef_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr;
+        break;
+      case DT_VERDEFNUM:
+        if (seen_verdef_count) goto cleanup;
+        seen_verdef_count = true;
+        verdef_count = (size_t)dyn[i].d_un.d_val;
         break;
       case DT_GNU_HASH:  gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_HASH:      sysv_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
@@ -632,6 +704,77 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
                              out->nsyms * sizeof(ElfW(Sym)), &out->symtab_off)) {
     LOGE("DT_SYMTAB exceeds its file-backed PT_LOAD range");
     goto cleanup;
+  }
+
+  /* Version tables have no byte-size tags; bound them by their PT_LOAD tail. */
+  if (seen_verneed != seen_verneed_count || seen_verdef != seen_verdef_count ||
+      (seen_versym && versym_vaddr == 0) ||
+      (seen_verneed && (verneed_vaddr == 0 || verneed_count == 0 ||
+                        verneed_count > VEX_ELF_VERSION_MAX_COUNT)) ||
+      (seen_verdef && (verdef_vaddr == 0 || verdef_count == 0 ||
+                       verdef_count > VEX_ELF_VERSION_MAX_COUNT))) {
+    LOGE("Inconsistent DT_VERSYM/DT_VERNEED/DT_VERDEF metadata");
+    goto cleanup;
+  }
+
+  if (seen_versym) {
+    if (out->nsyms > SIZE_MAX / sizeof(uint16_t)) goto cleanup;
+    out->versym_sz = out->nsyms * sizeof(uint16_t);
+    if (!vaddr_range_to_offset(phdr, eh->e_phnum, versym_vaddr,
+                               out->versym_sz, &out->versym_off)) {
+      LOGE("DT_VERSYM exceeds file-backed PT_LOAD");
+      goto cleanup;
+    }
+    uint16_t *versym = (uint16_t *)malloc(out->versym_sz);
+    if (!versym || !read_loop_offset(fd, versym, out->versym_sz, out->versym_off) ||
+        !vex_elf_validate_versym(versym, out->versym_sz, out->nsyms)) {
+      LOGE("Malformed DT_VERSYM table");
+      free(versym);
+      goto cleanup;
+    }
+    free(versym);
+  }
+
+  if (seen_verneed) {
+    size_t available = 0;
+    if (!vaddr_available_to_offset(phdr, eh->e_phnum, verneed_vaddr,
+                                   &out->verneed_off, &available) ||
+        available > VEX_ELF_VERSION_MAX_BYTES) {
+      LOGE("DT_VERNEED exceeds supported file-backed range");
+      goto cleanup;
+    }
+    out->verneed_sz = available;
+    uint8_t *table = (uint8_t *)malloc(available);
+    if (!table || !read_loop_offset(fd, table, available, out->verneed_off) ||
+        !vex_elf_validate_verneed(table, available, verneed_count,
+                                  out->strtab, out->strsz)) {
+      LOGE("Malformed DT_VERNEED table");
+      free(table);
+      goto cleanup;
+    }
+    free(table);
+    out->verneed_count = verneed_count;
+  }
+
+  if (seen_verdef) {
+    size_t available = 0;
+    if (!vaddr_available_to_offset(phdr, eh->e_phnum, verdef_vaddr,
+                                   &out->verdef_off, &available) ||
+        available > VEX_ELF_VERSION_MAX_BYTES) {
+      LOGE("DT_VERDEF exceeds supported file-backed range");
+      goto cleanup;
+    }
+    out->verdef_sz = available;
+    uint8_t *table = (uint8_t *)malloc(available);
+    if (!table || !read_loop_offset(fd, table, available, out->verdef_off) ||
+        !vex_elf_validate_verdef(table, available, verdef_count,
+                                 out->strtab, out->strsz)) {
+      LOGE("Malformed DT_VERDEF table");
+      free(table);
+      goto cleanup;
+    }
+    free(table);
+    out->verdef_count = verdef_count;
   }
 
   success = true;
