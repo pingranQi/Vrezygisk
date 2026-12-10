@@ -90,4 +90,76 @@ static inline bool vex_elf_validate_verneed(const void *data, size_t size, size_
   }
   return true;
 }
+/* Resolved VERNEED record; offsets refer to the source DT_STRTAB. */
+struct vex_elf_version_requirement {
+  uint32_t file_offset;
+  uint32_t name_offset;
+  uint32_t hash;
+  uint16_t flags;
+  uint16_t index;
+};
+
+/* Resolve exactly one Vernaux by its masked VERSYM index. */
+static inline bool vex_elf_find_verneed(const void *data, size_t size,
+                                        size_t count, const char *strtab,
+                                        size_t strsz, uint16_t index,
+                                        struct vex_elf_version_requirement *out) {
+  if (!out || index < 2 ||
+      !vex_elf_validate_verneed(data, size, count, strtab, strsz)) return false;
+  const uint8_t *b = (const uint8_t *)data;
+  size_t off = 0, matches = 0;
+  struct vex_elf_version_requirement found = {0};
+  for (size_t i = 0; i < count; ++i) {
+    struct vex_elf_verneed need;
+    memcpy(&need, b + off, sizeof(need));
+    size_t ao = off + need.aux;
+    for (uint16_t j = 0; j < need.count; ++j) {
+      struct vex_elf_vernaux aux;
+      memcpy(&aux, b + ao, sizeof(aux));
+      if ((aux.other & 0x7fffu) == index) {
+        found.file_offset = need.file;
+        found.name_offset = aux.name;
+        found.hash = aux.hash;
+        found.flags = aux.flags;
+        found.index = index;
+        ++matches;
+      }
+      if (j + 1 < need.count) ao += aux.next;
+    }
+    if (i + 1 < count) off += need.next;
+  }
+  if (matches != 1) return false;
+  *out = found;
+  return true;
+}
+
+/* Match a dependency VERDEF by GNU version hash AND primary version name.
+ * VER_FLG_BASE records are intentionally not treated as ordinary versions. */
+static inline bool vex_elf_find_verdef(const void *data, size_t size,
+                                       size_t count, const char *strtab,
+                                       size_t strsz, uint32_t required_hash,
+                                       const char *required_name,
+                                       uint16_t *out_index) {
+  if (!required_name || !*required_name || !out_index ||
+      !vex_elf_validate_verdef(data, size, count, strtab, strsz)) return false;
+  const uint8_t *b = (const uint8_t *)data;
+  size_t off = 0, matches = 0;
+  uint16_t found_index = 0;
+  for (size_t i = 0; i < count; ++i) {
+    struct vex_elf_verdef def;
+    memcpy(&def, b + off, sizeof(def));
+    struct vex_elf_verdaux aux;
+    memcpy(&aux, b + off + def.aux, sizeof(aux));
+    if ((def.flags & 1u) == 0 && def.hash == required_hash &&
+        strcmp(strtab + aux.name, required_name) == 0) {
+      found_index = def.index;
+      ++matches;
+    }
+    if (i + 1 < count) off += def.next;
+  }
+  if (matches != 1) return false;
+  *out_index = found_index;
+  return true;
+}
+
 #endif
