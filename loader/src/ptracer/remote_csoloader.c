@@ -427,6 +427,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   bool seen_jmprel = false, seen_pltrelsz = false, seen_pltrel = false;
   bool seen_gnu_hash = false, seen_sysv_hash = false;
   bool seen_init = false, seen_init_array = false, seen_init_arraysz = false;
+  bool seen_flags = false;
 
   size_t needed_count = 0;
   for (size_t i = 0; i < dyn_count; i++) {
@@ -531,6 +532,8 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         LOGE("DT_TLSDESC_* is unsupported by this loader");
         goto cleanup;
       case DT_FLAGS:
+        if (seen_flags) goto cleanup;
+        seen_flags = true;
         if (((ElfW(Xword))dyn[i].d_un.d_val & DF_STATIC_TLS) != 0) {
           LOGE("DF_STATIC_TLS is unsupported by this loader");
           goto cleanup;
@@ -1099,15 +1102,15 @@ struct aps2_apply_context {
 #ifdef __LP64__
 static bool apply_aps2_rela_record(const struct vex_aps2_reloc *r, void *opaque) {
   struct aps2_apply_context *ctx = (struct aps2_apply_context *)opaque;
+  unsigned type = (unsigned)ELF_R_TYPE((ElfW(Xword))r->info);
+  unsigned sym = (unsigned)ELF_R_SYM((ElfW(Xword))r->info);
+  if (vex_elf_relocation_is_noop(type)) return true;
   if (r->offset > UINTPTR_MAX - ctx->load_bias ||
       !vex_elf_load_contains(ctx->phdr, ctx->phnum, r->offset,
                              sizeof(ElfW(Addr)), PF_W))
     return false;
 
   uintptr_t target = ctx->load_bias + (uintptr_t)r->offset;
-  unsigned type = (unsigned)ELF_R_TYPE((ElfW(Xword))r->info);
-  unsigned sym = (unsigned)ELF_R_SYM((ElfW(Xword))r->info);
-  if (vex_elf_relocation_is_noop(type)) return true;
   ElfW(Addr) value = 0;
 
 #if defined(__aarch64__)
@@ -1149,15 +1152,15 @@ static bool apply_aps2_rela_record(const struct vex_aps2_reloc *r, void *opaque)
 #else
 static bool apply_aps2_rel_record(const struct vex_aps2_reloc *r, void *opaque) {
   struct aps2_apply_context *ctx = (struct aps2_apply_context *)opaque;
+  unsigned type = (unsigned)ELF_R_TYPE((ElfW(Word))r->info);
+  unsigned sym = (unsigned)ELF_R_SYM((ElfW(Word))r->info);
+  if (vex_elf_relocation_is_noop(type)) return true;
   if (r->offset > UINTPTR_MAX - ctx->load_bias ||
       !vex_elf_load_contains(ctx->phdr, ctx->phnum, r->offset,
                              sizeof(ElfW(Addr)), PF_W))
     return false;
 
   uintptr_t target = ctx->load_bias + (uintptr_t)r->offset;
-  unsigned type = (unsigned)ELF_R_TYPE((ElfW(Word))r->info);
-  unsigned sym = (unsigned)ELF_R_SYM((ElfW(Word))r->info);
-  if (vex_elf_relocation_is_noop(type)) return true;
   ElfW(Addr) addend = 0;
   ElfW(Addr) value = 0;
 
