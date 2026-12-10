@@ -357,7 +357,7 @@ static inline bool vex_elf_symbol_version_matches(
 
   if (index == 1u) return !hidden;
   return index >= 2u && !hidden && provider_verdef_index == index &&
-         provider_verdef_name != NULL && *provider_verdef_name != '\\0';
+         provider_verdef_name != NULL && *provider_verdef_name != '\0';
 }
 
 #endif
