@@ -30,11 +30,15 @@ VexZygisk 的 `remote_csoloader.c` 增加了更多映射生命周期和清理处
 
 VexZygisk 的 revert-only 路径在被隐藏进程自己的 mount namespace 中执行，并以缓存 clean namespace 作为回退；其调用时机与 specialize/hook 生命周期紧密耦合。Vrezygisk 当前通过 `save_mns_fd()` 预建 clean/mounted namespace，并由现有协议传递 namespace fd。当前分支只改解析器和 mount 选择，不改变该时序，避免把 Vex 的 unshare/revert 时机直接套入旧调用链。
 
-### P1 KernelSU ioctl
+### P1 KernelSU ioctl 与 manager 三态
 
-不替换 `kernelsu.c`。Vrezygisk 同时保留旧 `prctl` ksuctl、Waydroid 特殊回退、版本检测及 KernelSU Next variant 识别；VexZygisk 版本以 ioctl 接口为主，要求较新的内核/ksud。直接覆盖会缩小旧版本兼容范围。
+不替换 `kernelsu.c` 的探测和 root/umount 查询路径。Vrezygisk 同时保留旧 `prctl` ksuctl、Waydroid 特殊回退、版本检测及 KernelSU Next variant 识别；VexZygisk 版本以 ioctl 接口为主，直接覆盖会缩小旧版本兼容范围。
 
-Vex 的 manager 查询三态（YES/NO/UNKNOWN）优于当前 bool 查询：ioctl 失败时不能把 UNKNOWN 当成 NO，否则 manager 可能落入 denylist 分支。该改进需要跨 `common.h/common.c` 与 daemon process-flags 协议调整，单独列为后续 P1，不在本次做不完整移植。
+已移植 Vex 的 manager 查询三态（YES/NO/UNKNOWN），并扩展到 KSU、APatch、Magisk：
+- KSU ioctl/prctl 查询失败、内核尚未注册 manager 或 manager 包无法解析时返回 UNKNOWN。
+- APatch/Magisk manager UID 查询失败时返回 UNKNOWN。
+- daemon 仅对 YES 设置 manager 标志，仅对 NO 查询 root/denylist；UNKNOWN 不进入 denylist 分支，避免误触发 namespace 回滚。
+- KSU 原有 ioctl + prctl 双路径、Waydroid 回退和 KSU Next 检测保持不变。
 
 ### P2 Monitor
 
