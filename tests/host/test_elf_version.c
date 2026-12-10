@@ -32,5 +32,19 @@ int main(void) {
   assert(!vex_elf_versym_index(vs,sizeof(vs),4,4,&version_index,&hidden));
   assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,4));
   assert(!vex_elf_validate_versym(NULL,0,1));
+
+  struct vex_elf_version_requirement req;
+  assert(vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),2,&req));
+  assert(req.file_offset==1 && req.name_offset==9 && req.hash==0x1234);
+  assert(!vex_elf_find_verneed(need,sizeof(need),1,strings,sizeof(strings),3,&req));
+  const char defstrings[] = "\\0libc.so\\0GLIBC_2.17\\0VER_1\\0";
+  df.index=3; df.flags=0; df.hash=0x1234; da.name=9;
+  memcpy(def,&df,sizeof(df)); memcpy(def+sizeof(df),&da,sizeof(da));
+  uint16_t def_index=0;
+  assert(vex_elf_find_verdef(def,sizeof(def),1,defstrings,sizeof(defstrings),
+                             0x1234,"GLIBC_2.17",&def_index));
+  assert(def_index==3);
+  assert(!vex_elf_find_verdef(def,sizeof(def),1,defstrings,sizeof(defstrings),
+                              0x9999,"GLIBC_2.17",&def_index));
   puts("test_elf_version: all tests passed"); return 0;
 }
