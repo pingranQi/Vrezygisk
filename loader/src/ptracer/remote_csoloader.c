@@ -1074,29 +1074,49 @@ static bool validate_dynsym_version_indices(int fd,
 }
 
 /* INFO: Look up a symbol by name in the dynamic symbol table. */
-static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const char *sym_name, ElfW(Addr) *out_value) {
-  for (size_t i = 0; i < info->nsyms; i++) {
-    ElfW(Sym) sym;
-    if (!read_loop_offset(fd, &sym, sizeof(sym), info->symtab_off + (off_t)(i * info->syment)))
-      break;
+static bool find_dynsym_value(int fd, const struct elf_dyn_info *info,
+                               const char *sym_name, ElfW(Addr) *out_value) {
+  if (!sym_name || !*sym_name || !out_value) return false;
 
+  for (size_t i = 0; i < info->nsyms; ++i) {
+    ElfW(Sym) sym;
+    off_t sym_off = info->symtab_off + (off_t)(i * info->syment);
+    if (!read_loop_offset(fd, &sym, sizeof(sym), sym_off)) return false;
+
+    unsigned char binding = (unsigned char)(sym.st_info >> 4);
+    unsigned char type = (unsigned char)(sym.st_info & 0x0fu);
+    unsigned char visibility = (unsigned char)(sym.st_other & 0x03u);
     if (sym.st_name == 0 || sym.st_name >= info->strsz ||
-        !vex_elf_symbol_type_supported((unsigned char)(sym.st_info & 0x0fu)))
+        !vex_elf_symbol_binding_exported(binding) ||
+        !vex_elf_symbol_visibility_exported(visibility) ||
+        !vex_elf_symbol_type_lookup_supported(type) ||
+        sym.st_shndx == SHN_UNDEF || sym.st_shndx >= SHN_LORESERVE)
       continue;
 
     const char *name = &info->strtab[sym.st_name];
     if (!memchr(name, '\0', info->strsz - sym.st_name) ||
-        strcmp(name, sym_name) != 0 || sym.st_shndx == SHN_UNDEF ||
-        sym.st_shndx >= SHN_LORESERVE)
+        strcmp(name, sym_name) != 0)
       continue;
 
-    *out_value = sym.st_value;
+    /* This is an unversioned lookup (module entry); accept only index 1
+     * or a public default version. Explicit hidden historical versions
+     * must not win a plain-name lookup. */
+    if (info->versym_sz != 0) {
+      uint16_t raw = 0, version_index = 0;
+      bool hidden = false;
+      off_t version_off = info->versym_off + (off_t)(i * sizeof(raw));
+      if (!read_loop_offset(fd, &raw, sizeof(raw), version_off) ||
+          !vex_elf_versym_index(&raw, sizeof(raw), 1, 0,
+                                &version_index, &hidden))
+        return false;
+      if (version_index == 0 || hidden) continue;
+    }
 
+    *out_value = sym.st_value;
     return true;
   }
 
-  LOGE("Symbol not found in dynsym: %s", sym_name);
-
+  LOGE("Exported default symbol not found in dynsym: %s", sym_name);
   return false;
 }
 
