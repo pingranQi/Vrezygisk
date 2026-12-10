@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: ELF validation
+
+on:
+  pull_request:
+    paths:
+      - "loader/src/include/elf_image_validation.h"
+      - "loader/src/include/vex_elf_version.h"
+      - "loader/src/ptracer/remote_csoloader.c"
+      - "loader/tests/**"
+      - ".github/workflows/elf-validation.yml"
+  push:
+    branches:
+      - linker-hardening-phase1
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host regression tests (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run ELF validation tests
+        env:
+          CC: ${{ matrix.compiler }}
+        run: sh loader/tests/run_elf_image_validation_test.sh
