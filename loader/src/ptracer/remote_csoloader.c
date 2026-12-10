@@ -141,6 +141,42 @@ static bool zero_remote_range(int pid, uintptr_t address, size_t length) {
   free(zeros);
   return written == (ssize_t)length;
 }
+
+/* Apply PT_GNU_RELRO after relocations and before ELF constructors. */
+static bool protect_remote_gnu_relro(int pid, struct user_regs_struct *regs,
+                                     uintptr_t syscall_gadget,
+                                     const ElfW(Phdr) *phdr, size_t phnum,
+                                     uintptr_t load_bias, size_t page_size) {
+  for (size_t i = 0; i < phnum; ++i) {
+    if (phdr[i].p_type != PT_GNU_RELRO || phdr[i].p_memsz == 0) continue;
+
+    uint64_t relro_begin = 0, relro_end = 0;
+    if (!vex_elf_page_range_u64((uint64_t)phdr[i].p_vaddr,
+                                (uint64_t)phdr[i].p_memsz,
+                                (uint64_t)page_size,
+                                &relro_begin, &relro_end) ||
+        relro_begin > UINTPTR_MAX - load_bias ||
+        relro_end > UINTPTR_MAX - load_bias)
+      return false;
+
+    uintptr_t address = load_bias + (uintptr_t)relro_begin;
+    uintptr_t end = load_bias + (uintptr_t)relro_end;
+    if (end <= address) return false;
+
+    long args[3] = {
+      (long)address,
+      (long)(end - address),
+      PROT_READ
+    };
+    long ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
+    if (is_remote_syscall_err(ret)) {
+      LOGE("Failed to protect PT_GNU_RELRO[%zu] at %p: %ld",
+           i, (void *)address, ret);
+      return false;
+    }
+  }
+  return true;
+}
 /* INFO: Parse ELF headers and compute the total mapping size for PT_LOAD segments. */
 static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
                                 ElfW(Phdr) **out_phdr, ElfW(Addr) *out_min_vaddr,
@@ -1858,6 +1894,18 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
 
       return false;
     }
+  }
+
+  /* GNU RELRO becomes read-only only after every relocation has completed. */
+  if (!protect_remote_gnu_relro(pid, regs, syscall_gadget, phdr,
+                                (size_t)eh.e_phnum, load_bias, page_size)) {
+    LOGE("Failed to apply PT_GNU_RELRO protections");
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+    free((void *)needed_paths);
+    elf_dyn_info_destroy(&dinfo);
+    free(phdr);
+    close(fd);
+    return false;
   }
 
   /* ELF constructors must run after relocation/protection and before module entry. */
