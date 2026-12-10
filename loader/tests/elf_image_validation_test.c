@@ -115,6 +115,9 @@ int main(void) {
       vex_elf_has_pt_tls(tls_probe, 1), 1);
   const char verneed_strings[] = "libfoo.so\0VER_1\0libfoo.so\0";
   const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
+  failures += expect("GNU version strings: reject empty string",
+      vex_elf_version_string(verneed_strings, sizeof(verneed_strings),
+                             (uint32_t)sizeof("libfoo.so") - 1u), 0);
   const size_t duplicate_needed_offset =
       (size_t)sizeof("libfoo.so") + (size_t)sizeof("VER_1");
   struct vex_elf_verneed vn = {
