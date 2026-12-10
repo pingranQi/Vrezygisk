@@ -90,6 +90,47 @@ static void test_elf_lookup(void) {
                             "missing", vexcore_elf_hash("missing"), &stype) == 0);
 }
 
+static void test_export_filtering(void) {
+  static const char dynstr[] = "\\0filtered\\0";
+  const uint32_t hash = vexcore_gnu_hash("filtered");
+  const size_t bits = sizeof(uintptr_t) * 8u;
+  uintptr_t bloom[1] = {
+    ((uintptr_t)1u << (hash % bits)) |
+    ((uintptr_t)1u << ((hash >> 6) % bits))
+  };
+  uint32_t gnu_bucket[1] = { 1 };
+  uint32_t gnu_chain[5] = {
+    hash & ~1u, hash & ~1u, hash & ~1u, hash & ~1u, hash | 1u
+  };
+  uint32_t sysv_bucket[1] = { 1 };
+  uint32_t sysv_chain[6] = { 0, 2, 3, 4, 5, 0 };
+
+  struct vexcore_symbol syms[6] = {
+    { .st_name = 0, .st_info = 0, .st_shndx = SHN_UNDEF },
+    { .st_name = 1, .st_info = ELF64_ST_INFO(STB_LOCAL, STT_FUNC),
+      .st_other = STV_DEFAULT, .st_shndx = 1, .st_value = 0x1000 },
+    { .st_name = 1, .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC),
+      .st_other = STV_HIDDEN, .st_shndx = 1, .st_value = 0x2000 },
+    { .st_name = 1, .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC),
+      .st_other = STV_INTERNAL, .st_shndx = 1, .st_value = 0x3000 },
+    { .st_name = 1, .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC),
+      .st_other = STV_DEFAULT, .st_shndx = SHN_UNDEF, .st_value = 0x3500 },
+    { .st_name = 1, .st_info = ELF64_ST_INFO(STB_WEAK, STT_FUNC),
+      .st_other = STV_PROTECTED, .st_shndx = 1, .st_value = 0x4000 },
+  };
+
+  unsigned char stype = 0;
+  assert(vexcore_gnu_lookup(syms, 6, dynstr, sizeof(dynstr),
+      1, 1, 1, 6, bloom, gnu_bucket, gnu_chain,
+      "filtered", hash, &stype) == 0x4000);
+  assert(stype == STT_FUNC);
+
+  assert(vexcore_elf_lookup(syms, 6, dynstr, sizeof(dynstr),
+      1, sysv_bucket, sysv_chain,
+      "filtered", vexcore_elf_hash("filtered"), &stype) == 0x4000);
+  assert(stype == STT_FUNC);
+}
+
 static void test_got_offset(bool use_rela) {
   char path[] = "/tmp/vexcore_got_test_XXXXXX";
   int fd = mkstemp(path);
@@ -171,6 +212,7 @@ int main(void) {
   test_hashes();
   test_gnu_lookup();
   test_elf_lookup();
+  test_export_filtering();
   test_got_offset(true);
   test_got_offset(false);
   printf("test_vexcore: all tests passed\n");
