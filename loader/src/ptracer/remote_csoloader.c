@@ -985,6 +985,10 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
       LOGE("Failed to read DT_VERSYM for undefined symbol %s", name);
       return false;
     }
+    if (version_index == 0) {
+      LOGE("Refusing undefined symbol %s with local VERSYM index", name);
+      return false;
+    }
     (void)version_hidden;
     if (version_index > 1) {
       LOGE("Refusing unversioned fallback for versioned import %s (index %u)",
