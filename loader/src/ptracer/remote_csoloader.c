@@ -590,16 +590,15 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   /* INFO: Validate required entries */
-  if (!syment) syment = sizeof(ElfW(Sym));
   bool has_dyn_null = false;
   for (size_t i = 0; i < dyn_count; ++i) {
     if (dyn[i].d_tag == DT_NULL) { has_dyn_null = true; break; }
   }
-  if (!has_dyn_null || syment != sizeof(ElfW(Sym)) ||
+  if (!has_dyn_null || !seen_syment || syment != sizeof(ElfW(Sym)) ||
       (seen_rel != seen_relsz) || (seen_rela != seen_relasz) ||
       (seen_rel && !seen_relent) || (seen_rela && !seen_relaent) ||
-      (seen_relent && relent != sizeof(ElfW(Rel))) ||
-      (seen_relaent && relaent != sizeof(ElfW(Rela))) ||
+      (seen_relent && (!seen_rel || relent != sizeof(ElfW(Rel)))) ||
+      (seen_relaent && (!seen_rela || relaent != sizeof(ElfW(Rela)))) ||
       (seen_jmprel != seen_pltrelsz) || (seen_jmprel != seen_pltrel) ||
       (seen_init_array != seen_init_arraysz) ||
       (seen_jmprel && (jmprel_vaddr == 0 || jmprel_sz == 0)) ||
@@ -657,7 +656,7 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
 
   if (seen_relr_ptr != seen_relr_size ||
-      (seen_relr_ptr && (relr_vaddr == 0 || relr_sz == 0)) ||
+      (seen_relr_ptr && (relr_vaddr == 0 || relr_sz == 0 || !seen_relr_ent)) ||
       ((seen_relr_ent && !seen_relr_ptr) || (relr_vaddr == 0) != (relr_sz == 0)) ||
       relr_sz > (16u * 1024u * 1024u) ||
       (relr_sz != 0 && (relr_ent != sizeof(ElfW(Addr)) ||
