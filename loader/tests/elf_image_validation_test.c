@@ -133,6 +133,25 @@ int main(void) {
   failures += expect("VERNEED: valid hash and needed library",
       vex_elf_verneed_files_match_needed(verneed_blob, sizeof(verneed_blob), 1,
           verneed_strings, sizeof(verneed_strings), needed_offsets, 1), 1);
+  uint8_t need_index_map[0x8000] = {0};
+  failures += expect("VERNEED: collect unique version index",
+      vex_elf_collect_verneed_indices(verneed_blob, sizeof(verneed_blob), 1,
+          verneed_strings, sizeof(verneed_strings), need_index_map,
+          sizeof(need_index_map)) && need_index_map[2] == 1, 1);
+  struct vex_elf_vernaux duplicate_vna[2] = {vna, vna};
+  duplicate_vna[0].next = sizeof(struct vex_elf_vernaux);
+  duplicate_vna[1].next = 0;
+  struct vex_elf_verneed duplicate_vn = vn;
+  duplicate_vn.count = 2;
+  uint8_t duplicate_verneed_blob[sizeof(duplicate_vn) + sizeof(duplicate_vna)];
+  memcpy(duplicate_verneed_blob, &duplicate_vn, sizeof(duplicate_vn));
+  memcpy(duplicate_verneed_blob + sizeof(duplicate_vn), duplicate_vna,
+         sizeof(duplicate_vna));
+  memset(need_index_map, 0, sizeof(need_index_map));
+  failures += expect("VERNEED: reject duplicate version indices",
+      vex_elf_collect_verneed_indices(duplicate_verneed_blob,
+          sizeof(duplicate_verneed_blob), 1, verneed_strings,
+          sizeof(verneed_strings), need_index_map, sizeof(need_index_map)), 0);
   vna.flags = 4u; /* VER_FLG_INFO: informational requirement */
   memcpy(verneed_blob + sizeof(vn), &vna, sizeof(vna));
   failures += expect("VERNEED: accept VER_FLG_INFO",
@@ -194,6 +213,11 @@ int main(void) {
   failures += expect("VERDEF: valid primary-name hash",
       vex_elf_validate_verdef(verdef_blob, sizeof(verdef_blob), 1,
           verdef_strings, sizeof(verdef_strings)), 1);
+  uint8_t def_index_map[0x8000] = {0};
+  failures += expect("VERDEF: collect unique version index",
+      vex_elf_collect_verdef_indices(verdef_blob, sizeof(verdef_blob), 1,
+          verdef_strings, sizeof(verdef_strings), def_index_map,
+          sizeof(def_index_map)) && def_index_map[2] == 1, 1);
   uint16_t defined_index = 0;
   failures += expect("VERDEF: resolve exact name and hash",
       vex_elf_find_verdef(verdef_blob, sizeof(verdef_blob), 1,
