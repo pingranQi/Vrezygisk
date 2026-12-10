@@ -312,4 +312,52 @@ static inline bool vex_elf_find_verdef(const void *data, size_t size,
   return true;
 }
 
+
+/* Runtime lookup policy helpers. STV_* and STB_* numeric values are ABI-stable. */
+static inline bool vex_elf_symbol_binding_exported(uint8_t binding) {
+  return binding == 1u /* STB_GLOBAL */ || binding == 2u /* STB_WEAK */;
+}
+static inline bool vex_elf_symbol_visibility_exported(uint8_t visibility) {
+  return visibility == 0u /* STV_DEFAULT */ ||
+         visibility == 3u /* STV_PROTECTED */;
+}
+static inline bool vex_elf_symbol_type_lookup_supported(uint8_t type) {
+  return type == 0u /* STT_NOTYPE */ || type == 1u /* STT_OBJECT */ ||
+         type == 2u /* STT_FUNC */;
+}
+
+/*
+ * Match one provider dynsym entry against a versioned or unversioned request.
+ * For a versioned request, exact version index/hash/name are mandatory;
+ * the VERSYM hidden bit does not block an explicit version lookup.
+ * For an unversioned request, only an unversioned entry or a non-hidden
+ * default version is eligible. A provider without version metadata cannot
+ * satisfy an explicitly versioned request in this conservative loader.
+ */
+static inline bool vex_elf_symbol_version_matches(
+    bool provider_has_versym, uint16_t provider_versym_raw,
+    uint16_t provider_verdef_index, uint32_t provider_verdef_hash,
+    const char *provider_verdef_name, bool request_is_versioned,
+    uint32_t requested_hash, const char *requested_name) {
+  if (!provider_has_versym)
+    return !request_is_versioned;
+  if (provider_versym_raw >= 0xff00u ||
+      ((provider_versym_raw & 0x8000u) != 0 &&
+       (provider_versym_raw & 0x7fffu) < 2u))
+    return false;
+
+  uint16_t index = provider_versym_raw & 0x7fffu;
+  bool hidden = (provider_versym_raw & 0x8000u) != 0;
+  if (request_is_versioned) {
+    return index >= 2u && provider_verdef_index == index &&
+           provider_verdef_name != NULL && requested_name != NULL &&
+           provider_verdef_hash == requested_hash &&
+           strcmp(provider_verdef_name, requested_name) == 0;
+  }
+
+  if (index == 1u) return !hidden;
+  return index >= 2u && !hidden && provider_verdef_index == index &&
+         provider_verdef_name != NULL && *provider_verdef_name != '\\0';
+}
+
 #endif
