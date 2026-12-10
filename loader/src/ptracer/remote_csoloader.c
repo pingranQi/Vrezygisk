@@ -501,6 +501,10 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
 
     uint64_t bloom_bytes = (uint64_t)bloom_size * sizeof(ElfW(Addr));
     uint64_t bucket_bytes = (uint64_t)nbuckets * sizeof(uint32_t);
+    uint64_t prefix_bytes = sizeof(header) + bloom_bytes + bucket_bytes;
+    if (prefix_bytes > SIZE_MAX ||
+        (uint64_t)gnu_hash_vaddr > UINT64_MAX - prefix_bytes)
+      goto cleanup;
     uint64_t buckets_vaddr_u64 = (uint64_t)gnu_hash_vaddr + sizeof(header) + bloom_bytes;
     uint64_t chains_vaddr_u64 = buckets_vaddr_u64 + bucket_bytes;
     if (buckets_vaddr_u64 > UINTPTR_MAX || chains_vaddr_u64 > UINTPTR_MAX) {
@@ -508,9 +512,13 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       goto cleanup;
     }
 
-    off_t buckets_off = 0;
-    if (!vaddr_range_to_offset(phdr, eh->e_phnum, (ElfW(Addr))buckets_vaddr_u64,
-                               (size_t)bucket_bytes, &buckets_off)) {
+    off_t hash_prefix_off = 0;
+    if (!vaddr_range_to_offset(phdr, eh->e_phnum, gnu_hash_vaddr,
+                               (size_t)prefix_bytes, &hash_prefix_off)) {
+      LOGE("DT_GNU_HASH bloom/bucket prefix is out of bounds");
+      goto cleanup;
+    }
+    off_t buckets_off = hash_prefix_off + (off_t)sizeof(header) + (off_t)bloom_bytes;
       LOGE("DT_GNU_HASH bucket array is out of bounds");
       goto cleanup;
     }
@@ -532,8 +540,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       uint32_t chain_index = max_bucket - symoffset;
       bool chain_terminated = false;
       for (uint32_t walked = 0; walked < 1048576u; ++walked, ++chain_index) {
-        uint64_t chain_addr = chains_vaddr_u64 +
-                              (uint64_t)chain_index * sizeof(uint32_t);
+        uint64_t chain_delta = (uint64_t)chain_index * sizeof(uint32_t);
+        if (chains_vaddr_u64 > UINT64_MAX - chain_delta) break;
+        uint64_t chain_addr = chains_vaddr_u64 + chain_delta;
         if (chain_addr > UINTPTR_MAX) break;
         off_t chain_off = 0;
         uint32_t chain = 0;
