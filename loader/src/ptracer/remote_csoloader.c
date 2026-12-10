@@ -739,11 +739,12 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   if (seen_verneed) {
     size_t available = 0;
     if (!vaddr_available_to_offset(phdr, eh->e_phnum, verneed_vaddr,
-                                   &out->verneed_off, &available) ||
-        available > VEX_ELF_VERSION_MAX_BYTES) {
-      LOGE("DT_VERNEED exceeds supported file-backed range");
+                                   &out->verneed_off, &available)) {
+      LOGE("DT_VERNEED is outside file-backed PT_LOAD");
       goto cleanup;
     }
+    if (available > VEX_ELF_VERSION_MAX_BYTES)
+      available = VEX_ELF_VERSION_MAX_BYTES;
     out->verneed_sz = available;
     uint8_t *table = (uint8_t *)malloc(available);
     if (!table || !read_loop_offset(fd, table, available, out->verneed_off) ||
@@ -760,11 +761,12 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   if (seen_verdef) {
     size_t available = 0;
     if (!vaddr_available_to_offset(phdr, eh->e_phnum, verdef_vaddr,
-                                   &out->verdef_off, &available) ||
-        available > VEX_ELF_VERSION_MAX_BYTES) {
-      LOGE("DT_VERDEF exceeds supported file-backed range");
+                                   &out->verdef_off, &available)) {
+      LOGE("DT_VERDEF is outside file-backed PT_LOAD");
       goto cleanup;
     }
+    if (available > VEX_ELF_VERSION_MAX_BYTES)
+      available = VEX_ELF_VERSION_MAX_BYTES;
     out->verdef_sz = available;
     uint8_t *table = (uint8_t *)malloc(available);
     if (!table || !read_loop_offset(fd, table, available, out->verdef_off) ||
