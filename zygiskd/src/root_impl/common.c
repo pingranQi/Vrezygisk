@@ -106,11 +106,12 @@ uid_t uid_from_pkg(const char *restrict pkg) {
 
 enum uid_manager_state uid_is_manager(uid_t uid) {
 #if defined(ROOT_IMPL_KSU)
-  return impl.impl == KernelSU && ksu_uid_is_manager(uid);
+  if (impl.impl != KernelSU) return UID_MANAGER_UNKNOWN;
+  return ksu_uid_is_manager(uid);
 #elif defined(ROOT_IMPL_APATCH)
   if (impl.impl == APatch) return apatch_uid_is_manager(uid);
   if (impl.impl == Magisk) return magisk_uid_is_manager(uid);
-  return false;
+  return UID_MANAGER_UNKNOWN;
 #endif
 }
 
