@@ -545,7 +545,9 @@ static bool read_remote_addr(int pid, uintptr_t addr, ElfW(Addr) *out) {
 static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
                                struct maps_info *local_map, struct maps_info *remote_map,
                                const char *const *needed_paths, uintptr_t load_bias,
+                               const ElfW(Phdr) *phdr, size_t phnum,
                                off_t rela_off, size_t rela_sz) {
+  if (rela_sz % sizeof(ElfW(Rela)) != 0) return false;
   size_t count = rela_sz / sizeof(ElfW(Rela));
 
   for (size_t i = 0; i < count; i++) {
@@ -554,7 +556,15 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
 
     unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
     unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
-    uintptr_t target = (uintptr_t)load_bias + (uintptr_t)r.r_offset;
+    uintptr_t target;
+    if (!vex_elf_load_contains(phdr, phnum, (uint64_t)r.r_offset,
+                              sizeof(ElfW(Addr)), PF_W) ||
+        (uintptr_t)r.r_offset > UINTPTR_MAX - load_bias) {
+      LOGE("RELA target 0x%" PRIxPTR " is outside writable PT_LOAD memory",
+           (uintptr_t)r.r_offset);
+      return false;
+    }
+    target = load_bias + (uintptr_t)r.r_offset;
     ElfW(Addr) value = 0;
 
     #if defined(__aarch64__)
@@ -605,7 +615,9 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
 static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
                               const char *const *needed_paths, uintptr_t load_bias,
+                              const ElfW(Phdr) *phdr, size_t phnum,
                               off_t rel_off, size_t rel_sz) {
+  if (rel_sz % sizeof(ElfW(Rel)) != 0) return false;
   size_t count = rel_sz / sizeof(ElfW(Rel));
 
   for (size_t i = 0; i < count; i++) {
@@ -614,7 +626,15 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
 
     unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
     unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
-    uintptr_t target = (uintptr_t)load_bias + (uintptr_t)r.r_offset;
+    uintptr_t target;
+    if (!vex_elf_load_contains(phdr, phnum, (uint64_t)r.r_offset,
+                              sizeof(ElfW(Addr)), PF_W) ||
+        (uintptr_t)r.r_offset > UINTPTR_MAX - load_bias) {
+      LOGE("REL target 0x%" PRIxPTR " is outside writable PT_LOAD memory",
+           (uintptr_t)r.r_offset);
+      return false;
+    }
+    target = load_bias + (uintptr_t)r.r_offset;
     ElfW(Addr) addend = 0;
     ElfW(Addr) value = 0;
 
@@ -680,26 +700,27 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
 
 static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
-                              const char *const *needed_paths, uintptr_t load_bias) {
+                              const char *const *needed_paths, uintptr_t load_bias,
+                              const ElfW(Phdr) *phdr, size_t phnum) {
   /* INFO: Process RELA section */
   if (info->rela_sz && info->rela_off) {
-    if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->rela_off, info->rela_sz))
+    if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, phdr, phnum, info->rela_off, info->rela_sz))
       return false;
   }
 
   /* INFO: Process REL section */
   if (info->rel_sz && info->rel_off) {
-    if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->rel_off, info->rel_sz))
+    if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, phdr, phnum, info->rel_off, info->rel_sz))
       return false;
   }
 
   /* INFO: Process JMPREL section (PLT relocations) - uses same format as RELA/REL */
   if (info->jmprel_sz && info->jmprel_off) {
     if (info->pltrel_type == DT_RELA) {
-      if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->jmprel_off, info->jmprel_sz))
+      if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, phdr, phnum, info->jmprel_off, info->jmprel_sz))
         return false;
     } else if (info->pltrel_type == DT_REL) {
-      if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->jmprel_off, info->jmprel_sz))
+      if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, phdr, phnum, info->jmprel_off, info->jmprel_sz))
         return false;
     } else {
       LOGE("Unknown DT_PLTREL type %d", info->pltrel_type);
@@ -1138,7 +1159,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   }
 
   /* INFO: Apply all relocations */
-  if (!apply_relocations(pid, fd, &dinfo, local_map, remote_map, needed_paths, load_bias)) {
+  if (!apply_relocations(pid, fd, &dinfo, local_map, remote_map, needed_paths, load_bias,
+                          phdr, eh.e_phnum)) {
     LOGE("Failed to apply relocations");
 
     cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
