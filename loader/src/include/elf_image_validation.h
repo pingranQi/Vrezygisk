@@ -129,6 +129,39 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
         return false;
     }
 
+    /*
+     * PT_GNU_RELRO must be contained by a writable PT_LOAD after page rounding.
+     * The mapper applies mprotect to whole pages, not byte-granular ranges.
+     */
+    if (p->p_type == PT_GNU_RELRO && p->p_memsz != 0) {
+      uint64_t relro_begin = 0, relro_end = 0;
+      if (!vex_elf_page_range_u64((uint64_t)p->p_vaddr,
+                                  (uint64_t)p->p_memsz,
+                                  (uint64_t)page_size,
+                                  &relro_begin, &relro_end))
+        return false;
+
+      bool covered_by_writable_load = false;
+      for (size_t j = 0; j < eh->e_phnum; ++j) {
+        const ElfW(Phdr) *load = &phdr[j];
+        if (load->p_type != PT_LOAD || load->p_memsz == 0 ||
+            (load->p_flags & PF_W) == 0)
+          continue;
+
+        uint64_t load_begin = 0, load_end = 0;
+        if (!vex_elf_page_range_u64((uint64_t)load->p_vaddr,
+                                    (uint64_t)load->p_memsz,
+                                    (uint64_t)page_size,
+                                    &load_begin, &load_end))
+          return false;
+        if (relro_begin >= load_begin && relro_end <= load_end) {
+          covered_by_writable_load = true;
+          break;
+        }
+      }
+      if (!covered_by_writable_load) return false;
+    }
+
     if (p->p_type != PT_LOAD) continue;
     if (p->p_filesz > p->p_memsz ||
         !vex_elf_range_u64(file_size, (uint64_t)p->p_offset, (uint64_t)p->p_filesz) ||
