@@ -82,6 +82,23 @@ int main(void) {
                                      &symbol_address), 0);
   failures += expect("dynsym: reject load-bias overflow",
       vex_elf_symbol_runtime_address(1, UINT64_MAX, 1, &symbol_address), 0);
+  failures += expect("dynsym: reject TLS symbol type",
+      vex_elf_symbol_type_supported(STT_TLS), 0);
+  failures += expect("dynsym: reject GNU IFUNC symbol type",
+      vex_elf_symbol_type_supported(STT_GNU_IFUNC), 0);
+  failures += expect("dynsym: accept ordinary function type",
+      vex_elf_symbol_type_supported(STT_FUNC), 1);
+  failures += expect("relocation: R_*_NONE is a no-op",
+      vex_elf_relocation_is_noop(0), 1);
+  failures += expect("relocation: nonzero type is not a no-op",
+      vex_elf_relocation_is_noop(1), 0);
+  ElfW(Phdr) tls_probe[1];
+  memset(tls_probe, 0, sizeof(tls_probe));
+  failures += expect("PT_TLS: no TLS program header",
+      vex_elf_has_pt_tls(tls_probe, 1), 0);
+  tls_probe[0].p_type = PT_TLS;
+  failures += expect("PT_TLS: reject TLS program header",
+      vex_elf_has_pt_tls(tls_probe, 1), 1);
   const char verneed_strings[] = "libfoo.so\0VER_1\0";
   const uint32_t version_name_offset = (uint32_t)sizeof("libfoo.so");
   struct vex_elf_verneed vn = {
