@@ -638,7 +638,12 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
 
 cleanup:
   free(dyn);
-  if (!success) free(needed_str_offsets);
+  if (!success) {
+    free(needed_str_offsets);
+    free(out->strtab);
+    out->strtab = NULL;
+    out->needed_str_offsets = NULL;
+  }
 
   return success;
 }
