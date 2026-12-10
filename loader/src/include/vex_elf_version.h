@@ -313,6 +313,63 @@ static inline bool vex_elf_find_verdef(const void *data, size_t size,
 }
 
 
+/*
+ * Resolve a requested VERNEED identity in one provider's VERDEF namespace.
+ * A valid provider that does not define the requested version uses GLOBAL
+ * index 1, matching Bionic's find_verdef_version_index() behavior.
+ * A provider with no version table is handled separately by the caller.
+ */
+static inline bool vex_elf_find_verdef_or_global(
+    const void *data, size_t size, size_t count, const char *strtab,
+    size_t strsz, uint32_t required_hash, const char *required_name,
+    uint16_t *out_index) {
+  if (!required_name || !*required_name || !out_index ||
+      !vex_elf_validate_verdef(data, size, count, strtab, strsz))
+    return false;
+
+  const uint8_t *b = (const uint8_t *)data;
+  size_t off = 0, matches = 0;
+  uint16_t found_index = 1u; /* VER_NDX_GLOBAL fallback */
+  for (size_t i = 0; i < count; ++i) {
+    struct vex_elf_verdef def;
+    memcpy(&def, b + off, sizeof(def));
+    struct vex_elf_verdaux aux;
+    memcpy(&aux, b + off + def.aux, sizeof(aux));
+    if ((def.flags & 1u) == 0 && def.hash == required_hash &&
+        strcmp(strtab + aux.name, required_name) == 0) {
+      found_index = def.index;
+      ++matches;
+    }
+    if (i + 1 < count) off += def.next;
+  }
+  if (matches > 1) return false;
+  *out_index = found_index;
+  return true;
+}
+
+/*
+ * Android Bionic provider-side VERSYM rule:
+ * - A provider without DT_VERSYM has no version constraints: any request fits.
+ * - A versioned request uses the provider's matching VERDEF index; if absent,
+ *   caller passes VER_NDX_GLOBAL (1), which only matches unversioned globals.
+ * - An unversioned request accepts any non-hidden provider version.
+ * The VERSYM hidden bit is ignored for an explicit version index comparison.
+ */
+static inline bool vex_elf_bionic_version_matches(
+    bool provider_has_versym, uint16_t provider_versym_raw,
+    bool request_is_versioned, uint16_t expected_provider_index) {
+  if (!provider_has_versym) return true;
+  if (provider_versym_raw >= 0xff00u) return false;
+
+  uint16_t index = provider_versym_raw & 0x7fffu;
+  bool hidden = (provider_versym_raw & 0x8000u) != 0;
+  if (request_is_versioned)
+    return expected_provider_index >= 1u &&
+           index == expected_provider_index;
+  return index >= 1u && !hidden;
+}
+
+
 /* Runtime lookup policy helpers. STV_* and STB_* numeric values are ABI-stable. */
 static inline bool vex_elf_symbol_binding_exported(uint8_t binding) {
   return binding == 1u /* STB_GLOBAL */ || binding == 2u /* STB_WEAK */;
