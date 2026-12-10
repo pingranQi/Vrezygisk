@@ -18,6 +18,18 @@ struct vex_elf_vernaux { uint32_t hash; uint16_t flags, other; uint32_t name, ne
 static inline bool vex_elf_version_string(const char *s, size_t n, uint32_t o) {
   return s && o < n && memchr(s + o, '\0', n - o) != NULL;
 }
+/* ELF hash used by GNU version records (SysV hash algorithm). */
+static inline uint32_t vex_elf_version_hash(const char *s) {
+  uint32_t h = 0;
+  if (!s) return 0;
+  while (*s) {
+    h = (h << 4) + (uint8_t)*s++;
+    uint32_t high = h & 0xf0000000u;
+    if (high) h ^= high >> 24;
+    h &= ~high;
+  }
+  return h;
+}
 static inline bool vex_elf_versym_index(const void *data, size_t size,
                                         size_t symbol_count, size_t symbol_index,
                                         uint16_t *out_index, bool *out_hidden) {
@@ -43,18 +55,22 @@ static inline bool vex_elf_validate_verdef(const void *data, size_t size, size_t
   for (size_t i = 0; i < count; ++i) {
     if (off > size || sizeof(struct vex_elf_verdef) > size - off) return false;
     struct vex_elf_verdef v; memcpy(&v, b + off, sizeof(v));
-    if (v.version != 1 || v.index == 0 || (v.index == 1 && (v.flags & 1u) == 0) || v.count == 0 ||
-        v.aux < sizeof(v) || v.aux > size - off) return false;
+    if (v.version != 1 || v.index == 0 || v.index >= 0x7f00u ||
+        (v.flags & ~3u) != 0 || (v.index == 1) != ((v.flags & 1u) != 0) ||
+        v.count == 0 || v.aux < sizeof(v) || v.aux > size - off) return false;
     size_t ao = off + v.aux;
+    uint32_t primary_name = 0;
     for (uint16_t j = 0; j < v.count; ++j) {
       if (ao > size || sizeof(struct vex_elf_verdaux) > size - ao) return false;
       struct vex_elf_verdaux a; memcpy(&a, b + ao, sizeof(a));
       if (!vex_elf_version_string(strtab, strsz, a.name)) return false;
+      if (j == 0) primary_name = a.name;
       if (j + 1 < v.count) {
         if (a.next < sizeof(a) || a.next > size - ao) return false;
         ao += a.next;
       } else if (a.next != 0) return false;
     }
+    if (v.hash != vex_elf_version_hash(strtab + primary_name)) return false;
     if (i + 1 < count) {
       if (v.next < sizeof(v) || v.next > size - off) return false;
       off += v.next;
@@ -77,7 +93,11 @@ static inline bool vex_elf_validate_verneed(const void *data, size_t size, size_
     for (uint16_t j = 0; j < v.count; ++j) {
       if (ao > size || sizeof(struct vex_elf_vernaux) > size - ao) return false;
       struct vex_elf_vernaux a; memcpy(&a, b + ao, sizeof(a));
-      if ((a.other & 0x7fffu) < 2 || !vex_elf_version_string(strtab, strsz, a.name)) return false;
+      uint16_t version_index = (uint16_t)(a.other & 0x7fffu);
+      if (version_index < 2 || version_index >= 0x7f00u ||
+          (a.flags & ~2u) != 0 ||
+          !vex_elf_version_string(strtab, strsz, a.name) ||
+          a.hash != vex_elf_version_hash(strtab + a.name)) return false;
       if (j + 1 < v.count) {
         if (a.next < sizeof(a) || a.next > size - ao) return false;
         ao += a.next;
@@ -90,6 +110,28 @@ static inline bool vex_elf_validate_verneed(const void *data, size_t size, size_
   }
   return true;
 }
+/* Every vn_file must reference an actual DT_NEEDED string-table entry. */
+static inline bool vex_elf_verneed_files_match_needed(
+    const void *data, size_t size, size_t count,
+    const char *strtab, size_t strsz,
+    const size_t *needed_offsets, size_t needed_count) {
+  if (!vex_elf_validate_verneed(data, size, count, strtab, strsz) ||
+      (needed_count != 0 && !needed_offsets)) return false;
+  const uint8_t *b = (const uint8_t *)data;
+  size_t off = 0;
+  for (size_t i = 0; i < count; ++i) {
+    struct vex_elf_verneed need;
+    memcpy(&need, b + off, sizeof(need));
+    bool matched = false;
+    for (size_t j = 0; j < needed_count; ++j) {
+      if (needed_offsets[j] == need.file) { matched = true; break; }
+    }
+    if (!matched) return false;
+    if (i + 1 < count) off += need.next;
+  }
+  return true;
+}
+
 /* Resolved VERNEED record; offsets refer to the source DT_STRTAB. */
 struct vex_elf_version_requirement {
   uint32_t file_offset;
