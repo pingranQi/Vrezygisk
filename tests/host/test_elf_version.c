@@ -26,13 +26,18 @@ int main(void) {
   assert(!vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
   df.flags=1; memcpy(def,&df,sizeof(df));
   assert(vex_elf_validate_verdef(def,sizeof(def),1,strings,sizeof(strings)));
-  uint16_t vs[]={0,1,2,(uint16_t)(0x8000u|2u)};
-  assert(vex_elf_validate_versym(vs,sizeof(vs),4));
+  uint16_t vs[]={0,1,2,(uint16_t)(0x8000u|2u),0x7f00u};
+  assert(vex_elf_validate_versym(vs,sizeof(vs),5));
   uint16_t version_index=0; bool hidden=false;
-  assert(vex_elf_versym_index(vs,sizeof(vs),4,3,&version_index,&hidden));
+  assert(vex_elf_versym_index(vs,sizeof(vs),5,3,&version_index,&hidden));
   assert(version_index==2 && hidden);
-  assert(!vex_elf_versym_index(vs,sizeof(vs),4,4,&version_index,&hidden));
-  assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,4));
+  assert(vex_elf_versym_index(vs,sizeof(vs),5,4,&version_index,&hidden));
+  assert(version_index==0x7f00u && !hidden);
+  uint16_t reserved_versym=0xff00u;
+  assert(!vex_elf_validate_versym(&reserved_versym,sizeof(reserved_versym),1));
+  assert(!vex_elf_versym_index(&reserved_versym,sizeof(reserved_versym),1,0,
+                               &version_index,&hidden));
+  assert(!vex_elf_validate_versym(vs,sizeof(vs)-1,5));
   assert(!vex_elf_validate_versym(NULL,0,1));
 
   na.name=9; memcpy(need+sizeof(nd),&na,sizeof(na));
