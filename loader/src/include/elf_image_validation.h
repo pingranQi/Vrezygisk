@@ -168,6 +168,9 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
   for (size_t i = 0; i < eh->e_phnum; ++i) {
     const ElfW(Phdr) *p = &phdr[i];
 
+    /* This remote mapper has no TLS module/DTV registration path. */
+    if (p->p_type == PT_TLS) return false;
+
     if (p->p_type == PT_DYNAMIC) {
       ++dynamic_count;
       dynamic = p;
