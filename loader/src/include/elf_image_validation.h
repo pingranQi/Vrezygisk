@@ -126,6 +126,30 @@ static inline bool vex_elf_page_range_u64(uint64_t address, uint64_t size,
   return *out_end >= *out_begin;
 }
 
+/* PT_DYNAMIC must describe the same bytes as its containing readable PT_LOAD. */
+static inline bool vex_elf_dynamic_matches_load(const ElfW(Phdr) *phdr,
+                                                size_t phnum,
+                                                const ElfW(Phdr) *dynamic) {
+  if (!phdr || !dynamic || dynamic->p_type != PT_DYNAMIC) return false;
+  for (size_t i = 0; i < phnum; ++i) {
+    const ElfW(Phdr) *load = &phdr[i];
+    if (load->p_type != PT_LOAD || (load->p_flags & PF_R) == 0 ||
+        dynamic->p_vaddr < load->p_vaddr ||
+        dynamic->p_offset < load->p_offset)
+      continue;
+    uint64_t vaddr_delta = (uint64_t)dynamic->p_vaddr - (uint64_t)load->p_vaddr;
+    uint64_t offset_delta = (uint64_t)dynamic->p_offset - (uint64_t)load->p_offset;
+    if (vaddr_delta != offset_delta ||
+        !vex_elf_range_u64((uint64_t)load->p_memsz, vaddr_delta,
+                           (uint64_t)dynamic->p_memsz) ||
+        !vex_elf_range_u64((uint64_t)load->p_filesz, offset_delta,
+                           (uint64_t)dynamic->p_filesz))
+      continue;
+    return true;
+  }
+  return false;
+}
+
 static inline bool vex_elf_load_contains(const ElfW(Phdr) *phdr, size_t phnum,
                                          uint64_t address, uint64_t size,
                                          ElfW(Word) required_flags) {
@@ -325,8 +349,7 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
 
   if (dynamic_count != 1 || load_count == 0 || high <= low ||
       high - low > SIZE_MAX || dynamic == NULL ||
-      !vex_elf_load_contains(phdr, eh->e_phnum, (uint64_t)dynamic->p_vaddr,
-                             (uint64_t)dynamic->p_memsz, PF_R))
+      !vex_elf_dynamic_matches_load(phdr, eh->e_phnum, dynamic))
     return false;
 
   *out_low = (ElfW(Addr))low;
