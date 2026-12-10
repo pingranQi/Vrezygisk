@@ -204,13 +204,13 @@ bool apatch_uid_should_umount(uid_t uid, const char *const process) {
   return false;
 }
 
-bool apatch_uid_is_manager(uid_t uid) {
+enum uid_manager_state apatch_uid_is_manager(uid_t uid) {
   uid_t manager_uid = uid_from_pkg("me.bmax.apatch");
   if (!manager_uid) manager_uid = uid_from_pkg("me.yuki.folk");
   if (!manager_uid) {
     LOGE("Failed to retrieve APatch manager UID");
-    return false;
+    return UID_MANAGER_UNKNOWN;
   }
 
-  return manager_uid == APP_ID(uid);
+  return manager_uid == APP_ID(uid) ? UID_MANAGER_YES : UID_MANAGER_NO;
 }
