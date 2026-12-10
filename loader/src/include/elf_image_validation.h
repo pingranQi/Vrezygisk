@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later
+/* SPDX-License-Identifier: AGPL-3.0-only
  * /data/adb/modules/rezygisk/loader/src/include/elf_image_validation.h
  *
  * Bounds-first ELF image validation shared by the remote loader and host tests.
@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
+#include <string.h>
 
 #if defined(__aarch64__)
   #define VEX_ELF_NATIVE_CLASS ELFCLASS64
