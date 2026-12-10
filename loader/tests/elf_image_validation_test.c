@@ -177,6 +177,8 @@ int main(void) {
   phdr[0].p_vaddr = 0x4800;
   phdr[0].p_filesz = 0x2800;
   phdr[0].p_memsz = 0x3800;
+  phdr[1].p_offset = 0x4900;
+  phdr[1].p_vaddr = 0x4900;
   eh.e_phnum = 3;
   phdr[2].p_type = PT_GNU_RELRO;
   phdr[2].p_vaddr = 0x4800;
