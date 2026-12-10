@@ -47,6 +47,11 @@ static uintptr_t page_end(uintptr_t addr, size_t page_size) {
   return ALIGN_DOWN(addr + page_size - 1, page_size);
 }
 
+/* Raw Linux syscalls return -errno in [-4095, -1], not only -1. */
+static bool is_remote_syscall_err(long ret) {
+  return ret < 0 && ret >= -4095;
+}
+
 static long remote_mmap_offset_arg(off_t file_offset, size_t page_size) {
   /* INFO: mmap2 needs the offset in page units, unlike mmap */
   #ifdef __LP64__
@@ -876,9 +881,9 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   args[4] = -1;
   args[5] = 0;
 
-  uintptr_t remote_base = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-  if (!remote_base || remote_base == (uintptr_t)MAP_FAILED) {
-    LOGE("remote mmap reserve failed: %p", (void *)remote_base);
+  long remote_base_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+  if (remote_base_ret == 0 || is_remote_syscall_err(remote_base_ret)) {
+    LOGE("remote mmap reserve failed: %ld", remote_base_ret);
 
 
     args[0] = remote_fd;
@@ -889,6 +894,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
 
     return false;
   }
+  uintptr_t remote_base = (uintptr_t)remote_base_ret;
 
 #ifdef __LP64__
   if (remote_base < min_addr) {
@@ -950,8 +956,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = remote_fd;
         args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
 
-        uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
+        long seg_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (seg_map_ret == 0 || is_remote_syscall_err(seg_map_ret)) {
           LOGE("remote mmap writable file-backed segment failed for phdr %d", i);
 
 
@@ -991,8 +997,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = -1;
         args[5] = 0;
 
-        uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
+        long bss_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (bss_map_ret == 0 || is_remote_syscall_err(bss_map_ret)) {
           LOGE("remote mmap bss segment failed for phdr %d", i);
 
 
@@ -1021,8 +1027,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = remote_fd;
         args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
 
-        uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
+        long seg_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (seg_map_ret == 0 || is_remote_syscall_err(seg_map_ret)) {
           LOGE("remote mmap file-backed segment failed for phdr %d", i);
 
 
@@ -1045,8 +1051,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
         args[4] = -1;
         args[5] = 0;
 
-        uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
+        long bss_map_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+        if (bss_map_ret == 0 || is_remote_syscall_err(bss_map_ret)) {
           LOGE("remote mmap bss segment failed for phdr %d", i);
 
 
