@@ -172,6 +172,15 @@ static inline bool vex_elf_validate_layout(const ElfW(Ehdr) *eh,
             relro_end > load_end)
           continue;
 
+        /*
+         * Rounding the RELRO start down also protects the first partial page.
+         * That partial page is safe only when it is just the PT_LOAD's leading
+         * file-page padding, or when RELRO itself starts on a page boundary.
+         */
+        if (((uint64_t)p->p_vaddr % (uint64_t)page_size) != 0 &&
+            (uint64_t)p->p_vaddr != (uint64_t)load->p_vaddr)
+          return false;
+
         /* Page-level containment is required by the later mprotect call. */
         if (relro_begin_page < load_begin_page || relro_end_page > load_end_page)
           return false;
