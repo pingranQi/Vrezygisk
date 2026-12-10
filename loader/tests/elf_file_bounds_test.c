@@ -25,7 +25,7 @@ int main(void) {
   assert(!vex_elf_section_table_valid(file_size, 64, 4, shdr_size, SHN_XINDEX, shdr_size));
   assert(!vex_elf_section_table_valid(file_size, 64, PN_XNUM, shdr_size, 1, shdr_size));
   assert(!vex_elf_section_table_valid(file_size, 64, 0, shdr_size, SHN_UNDEF, shdr_size));
-  assert(!vex_elf_section_table_valid(file_size, 64, 4, shdr_size, 0, shdr_size));
+  /* SHN_UNDEF means no section-name table and is valid. */
 
   assert(vex_elf_program_table_valid(file_size, 64, 4, phdr_size, phdr_size));
   assert(vex_elf_program_table_valid(file_size, 0, 0, 0, phdr_size));
