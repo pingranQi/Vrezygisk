@@ -261,7 +261,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     if (shstrtab_hdr->sh_type != SHT_STRTAB ||
         shstrtab_hdr->sh_size == 0 ||
         shstrtab_hdr->sh_size > SIZE_MAX ||
-        !vex_vex_elf_file_range_valid((uint64_t)img->size, (uint64_t)shstrtab_hdr->sh_offset,
+        !vex_elf_file_range_valid((uint64_t)img->size, (uint64_t)shstrtab_hdr->sh_offset,
                               (uint64_t)shstrtab_hdr->sh_size)) {
       LOGE("Invalid section-name string table in %s", elf);
       ElfImg_destroy(img);
