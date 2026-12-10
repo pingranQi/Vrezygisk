@@ -78,6 +78,38 @@ int dl_cb(struct dl_phdr_info *info, size_t size, void *data) {
   return 0;
 }
 
+/* Validate an on-disk ELF range without overflowing size_t. */
+static bool elf_file_range_valid(size_t file_size, uint64_t offset, uint64_t length) {
+  return offset <= (uint64_t)file_size &&
+         length <= (uint64_t)file_size - offset;
+}
+
+static bool elf_section_table_valid(const ElfW(Ehdr) *eh, size_t file_size) {
+  if (eh->e_shoff == 0 && eh->e_shnum == 0 && eh->e_shentsize == 0)
+    return eh->e_shstrndx == SHN_UNDEF;
+  if (eh->e_shoff == 0 || eh->e_shnum == 0 ||
+      eh->e_shnum == SHN_UNDEF || eh->e_shnum == PN_XNUM ||
+      eh->e_shentsize != sizeof(ElfW(Shdr)) ||
+      eh->e_shstrndx == SHN_XINDEX ||
+      (eh->e_shstrndx != SHN_UNDEF && eh->e_shstrndx >= eh->e_shnum))
+    return false;
+  if ((uint64_t)eh->e_shnum > UINT64_MAX / sizeof(ElfW(Shdr)))
+    return false;
+  return elf_file_range_valid(file_size, (uint64_t)eh->e_shoff,
+      (uint64_t)eh->e_shnum * sizeof(ElfW(Shdr)));
+}
+
+static bool elf_program_table_valid(const ElfW(Ehdr) *eh, size_t file_size) {
+  if (eh->e_phoff == 0 && eh->e_phnum == 0 && eh->e_phentsize == 0)
+    return true;
+  if (eh->e_phoff == 0 || eh->e_phnum == 0 ||
+      eh->e_phnum == PN_XNUM ||
+      eh->e_phentsize != sizeof(ElfW(Phdr)))
+    return false;
+  return elf_file_range_valid(file_size, (uint64_t)eh->e_phoff,
+      (uint64_t)eh->e_phnum * sizeof(ElfW(Phdr)));
+}
+
 bool _find_module_base(ElfImg *img) {
   dl_iterate_phdr(dl_cb, img);
 
@@ -212,44 +244,83 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     return NULL;
   }
 
-  if (memcmp(img->header->e_ident, ELFMAG, SELFMAG) != 0) {
-    LOGE("Invalid ELF header for %s", elf);
-
+  if (memcmp(img->header->e_ident, ELFMAG, SELFMAG) != 0 ||
+      img->header->e_ident[EI_CLASS] !=
+#if defined(__LP64__)
+          ELFCLASS64 ||
+#else
+          ELFCLASS32 ||
+#endif
+      img->header->e_ident[EI_DATA] != ELFDATA2LSB ||
+      img->header->e_ident[EI_VERSION] != EV_CURRENT ||
+      img->header->e_version != EV_CURRENT ||
+      img->header->e_ehsize != sizeof(ElfW(Ehdr))) {
+    LOGE("Invalid or incompatible ELF header for %s", elf);
     ElfImg_destroy(img);
-
     return NULL;
   }
 
-  if (img->header->e_shoff == 0 || img->header->e_shentsize == 0 || img->header->e_shnum == 0) {
-    LOGW("Section header table missing or invalid in %s", elf);
+  /* Reject malformed/extended tables before deriving any pointers into mmap. */
+  if (!elf_section_table_valid(img->header, img->size) ||
+      !elf_program_table_valid(img->header, img->size)) {
+    LOGE("ELF header table dimensions exceed file bounds or use unsupported extended numbering: %s", elf);
+    ElfImg_destroy(img);
+    return NULL;
+  }
+
+  if (img->header->e_shoff == 0) {
+    LOGW("Section header table missing in %s", elf);
   } else {
     img->section_header = offsetOf_Shdr(img->header, img->header->e_shoff);
   }
 
-  if (img->header->e_phoff == 0 || img->header->e_phentsize == 0 || img->header->e_phnum == 0) {
-    LOGW("Program header table missing or invalid in %s", elf);
-  }
+  if (img->header->e_phoff == 0)
+    LOGW("Program header table missing in %s", elf);
 
   ElfW(Shdr) *dynsym_shdr = NULL;
   ElfW(Shdr) *symtab_shdr = NULL;
 
   char *section_str = NULL;
+  size_t section_str_size = 0;
   if (img->section_header && img->header->e_shstrndx != SHN_UNDEF) {
-    if (img->header->e_shstrndx < img->header->e_shnum) {
-      ElfW(Shdr) *shstrtab_hdr = img->section_header + img->header->e_shstrndx;
-      section_str = offsetOf_char(img->header, shstrtab_hdr->sh_offset);
-    } else {
-      LOGW("Section header string table index (%u) out of bounds (%u)", img->header->e_shstrndx, img->header->e_shnum);
+    ElfW(Shdr) *shstrtab_hdr = img->section_header + img->header->e_shstrndx;
+    if (shstrtab_hdr->sh_type != SHT_STRTAB ||
+        shstrtab_hdr->sh_size == 0 ||
+        shstrtab_hdr->sh_size > SIZE_MAX ||
+        !elf_file_range_valid(img->size, (uint64_t)shstrtab_hdr->sh_offset,
+                              (uint64_t)shstrtab_hdr->sh_size)) {
+      LOGE("Invalid section-name string table in %s", elf);
+      ElfImg_destroy(img);
+      return NULL;
     }
+    section_str = offsetOf_char(img->header, shstrtab_hdr->sh_offset);
+    section_str_size = (size_t)shstrtab_hdr->sh_size;
   } else {
     LOGW("Section header string table index not set or no section headers");
   }
 
   if (img->section_header) {
     uintptr_t shoff = (uintptr_t)img->section_header;
-    for (int i = 0; i < img->header->e_shnum; i++, shoff += img->header->e_shentsize) {
+    for (int i = 0; i < img->header->e_shnum; i++, shoff += sizeof(ElfW(Shdr))) {
       ElfW(Shdr) *section_h = (ElfW(Shdr *))shoff;
-      char *sname = section_str ? (section_h->sh_name + section_str) : "<?>";
+      if (section_h->sh_type != SHT_NOBITS &&
+          !elf_file_range_valid(img->size, (uint64_t)section_h->sh_offset,
+                                (uint64_t)section_h->sh_size)) {
+        LOGE("Section %d exceeds file bounds in %s", i, elf);
+        ElfImg_destroy(img);
+        return NULL;
+      }
+      if (section_h->sh_addralign > 1 &&
+          (section_h->sh_addralign & (section_h->sh_addralign - 1)) != 0) {
+        LOGE("Section %d has invalid alignment in %s", i, elf);
+        ElfImg_destroy(img);
+        return NULL;
+      }
+      char *sname = "<?>";
+      if (section_str && section_h->sh_name < section_str_size &&
+          memchr(section_str + section_h->sh_name, '\\0',
+                 section_str_size - section_h->sh_name) != NULL)
+        sname = section_str + section_h->sh_name;
       size_t entsize = section_h->sh_entsize;
 
       switch (section_h->sh_type) {
