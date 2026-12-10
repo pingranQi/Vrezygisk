@@ -43,6 +43,10 @@
 static inline bool vex_elf_symbol_type_supported(unsigned char type) {
   return type != STT_TLS && type != STT_GNU_IFUNC;
 }
+/* Undefined dynamic imports support ordinary global and weak binding only. */
+static inline bool vex_elf_undefined_symbol_binding_supported(unsigned char binding) {
+  return binding == STB_GLOBAL || binding == STB_WEAK;
+}
 
 static inline bool vex_elf_has_pt_tls(const ElfW(Phdr) *phdr, size_t phnum) {
   if (!phdr && phnum != 0) return true;
