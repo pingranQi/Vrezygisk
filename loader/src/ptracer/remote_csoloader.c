@@ -332,6 +332,8 @@ struct elf_dyn_info {
   off_t verdef_off;
   size_t verdef_sz;
   size_t verdef_count;
+  uint8_t *verneed_indices;
+  uint8_t *verdef_indices;
 
   char *strtab;
   size_t needed_count;
@@ -343,6 +345,8 @@ static void elf_dyn_info_destroy(struct elf_dyn_info *info) {
 
   free(info->strtab);
   free(info->needed_str_offsets);
+  free(info->verneed_indices);
+  free(info->verdef_indices);
   memset(info, 0, sizeof(*info));
 }
 
@@ -966,7 +970,11 @@ cleanup:
   if (!success) {
     free(needed_str_offsets);
     free(out->strtab);
+    free(out->verneed_indices);
+    free(out->verdef_indices);
     out->strtab = NULL;
+    out->verneed_indices = NULL;
+    out->verdef_indices = NULL;
     out->needed_str_offsets = NULL;
   }
 
