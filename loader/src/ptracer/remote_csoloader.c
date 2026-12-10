@@ -306,6 +306,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   size_t relr_ent = sizeof(ElfW(Addr));
   ElfW(Addr) android_rel_vaddr = 0, android_rela_vaddr = 0;
   size_t android_rel_sz = 0, android_rela_sz = 0;
+  bool seen_relr_ptr = false, seen_relr_size = false, seen_relr_ent = false;
+  bool seen_android_rel_ptr = false, seen_android_rel_size = false;
+  bool seen_android_rela_ptr = false, seen_android_rela_size = false;
   size_t strsz = 0;
   size_t syment = 0;
 
@@ -340,15 +343,43 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       case DT_PLTRELSZ:  jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_PLTREL:    out->pltrel_type = (int)dyn[i].d_un.d_val; break;
       case DT_RELR:
-      case DT_ANDROID_RELR: relr_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
+      case DT_ANDROID_RELR:
+        if (seen_relr_ptr) goto cleanup;
+        seen_relr_ptr = true;
+        relr_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr;
+        break;
       case DT_RELRSZ:
-      case DT_ANDROID_RELRSZ: relr_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_ANDROID_RELRSZ:
+        if (seen_relr_size) goto cleanup;
+        seen_relr_size = true;
+        relr_sz = (size_t)dyn[i].d_un.d_val;
+        break;
       case DT_RELRENT:
-      case DT_ANDROID_RELRENT: relr_ent = (size_t)dyn[i].d_un.d_val; break;
-      case DT_ANDROID_REL: android_rel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_ANDROID_RELSZ: android_rel_sz = (size_t)dyn[i].d_un.d_val; break;
-      case DT_ANDROID_RELA: android_rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
-      case DT_ANDROID_RELASZ: android_rela_sz = (size_t)dyn[i].d_un.d_val; break;
+      case DT_ANDROID_RELRENT:
+        if (seen_relr_ent) goto cleanup;
+        seen_relr_ent = true;
+        relr_ent = (size_t)dyn[i].d_un.d_val;
+        break;
+      case DT_ANDROID_REL:
+        if (seen_android_rel_ptr) goto cleanup;
+        seen_android_rel_ptr = true;
+        android_rel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr;
+        break;
+      case DT_ANDROID_RELSZ:
+        if (seen_android_rel_size) goto cleanup;
+        seen_android_rel_size = true;
+        android_rel_sz = (size_t)dyn[i].d_un.d_val;
+        break;
+      case DT_ANDROID_RELA:
+        if (seen_android_rela_ptr) goto cleanup;
+        seen_android_rela_ptr = true;
+        android_rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr;
+        break;
+      case DT_ANDROID_RELASZ:
+        if (seen_android_rela_size) goto cleanup;
+        seen_android_rela_size = true;
+        android_rela_sz = (size_t)dyn[i].d_un.d_val;
+        break;
       case DT_GNU_HASH:  gnu_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_HASH:      sysv_hash_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_INIT:      out->init_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
@@ -421,7 +452,8 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     out->jmprel_sz = jmprel_sz;
   }
 
-  if ((relr_vaddr == 0) != (relr_sz == 0) ||
+  if (seen_relr_ptr != seen_relr_size ||
+      ((seen_relr_ent && !seen_relr_ptr) || (relr_vaddr == 0) != (relr_sz == 0)) ||
       relr_sz > (16u * 1024u * 1024u) ||
       (relr_sz != 0 && (relr_ent != sizeof(ElfW(Addr)) ||
                         relr_sz % sizeof(ElfW(Addr)) != 0 ||
@@ -433,7 +465,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   out->relr_sz = relr_sz;
 
 #ifdef __LP64__
-  if (android_rel_vaddr != 0 || android_rel_sz != 0 ||
+  if (seen_android_rel_ptr != seen_android_rel_size ||
+      android_rel_vaddr != 0 || android_rel_sz != 0 ||
+      seen_android_rela_ptr != seen_android_rela_size ||
       ((android_rela_vaddr == 0) != (android_rela_sz == 0)) ||
       android_rela_sz > (16u * 1024u * 1024u) ||
       (android_rela_sz != 0 &&
@@ -444,7 +478,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   }
   out->android_rela_sz = android_rela_sz;
 #else
-  if (android_rela_vaddr != 0 || android_rela_sz != 0 ||
+  if (seen_android_rela_ptr != seen_android_rela_size ||
+      android_rela_vaddr != 0 || android_rela_sz != 0 ||
+      seen_android_rel_ptr != seen_android_rel_size ||
       ((android_rel_vaddr == 0) != (android_rel_sz == 0)) ||
       android_rel_sz > (16u * 1024u * 1024u) ||
       (android_rel_sz != 0 &&
