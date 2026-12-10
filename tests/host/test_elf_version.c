@@ -58,5 +58,44 @@ int main(void) {
   assert(def_index==3);
   assert(!vex_elf_find_verdef(def,sizeof(def),1,defstrings,sizeof(defstrings),
                               df.hash ^ 1u,"GLIBC_2.17",&def_index));
+
+  /* Provider-side version selection policy: explicit old versions may be hidden,
+   * while unversioned lookups must select only the public default version. */
+  assert(vex_elf_symbol_binding_exported(1)); /* GLOBAL */
+  assert(vex_elf_symbol_binding_exported(2)); /* WEAK */
+  assert(!vex_elf_symbol_binding_exported(0)); /* LOCAL */
+  assert(vex_elf_symbol_visibility_exported(0)); /* DEFAULT */
+  assert(vex_elf_symbol_visibility_exported(3)); /* PROTECTED */
+  assert(!vex_elf_symbol_visibility_exported(2)); /* HIDDEN */
+  assert(vex_elf_symbol_type_lookup_supported(0)); /* NOTYPE */
+  assert(vex_elf_symbol_type_lookup_supported(1)); /* OBJECT */
+  assert(vex_elf_symbol_type_lookup_supported(2)); /* FUNC */
+  assert(!vex_elf_symbol_type_lookup_supported(6)); /* TLS */
+  assert(!vex_elf_symbol_type_lookup_supported(10)); /* GNU_IFUNC */
+
+  /* Exact version lookup is hash+name+index; hidden versions remain callable
+   * through an explicit version reference. */
+  assert(vex_elf_symbol_version_matches(true, (uint16_t)(0x8000u | 4u),
+      4, 0x1234u, "VER_OLD", true, 0x1234u, "VER_OLD"));
+  assert(!vex_elf_symbol_version_matches(true, (uint16_t)(0x8000u | 4u),
+      4, 0x1234u, "VER_OLD", true, 0x9999u, "VER_OLD"));
+  assert(!vex_elf_symbol_version_matches(true, (uint16_t)(0x8000u | 4u),
+      4, 0x1234u, "VER_OLD", true, 0x1234u, "VER_OTHER"));
+  assert(!vex_elf_symbol_version_matches(true, 5u,
+      4, 0x1234u, "VER_OLD", true, 0x1234u, "VER_OLD"));
+
+  /* Unversioned resolution sees global/index-1 and non-hidden default
+   * versions only; it must not select non-default/hidden historical entries. */
+  assert(vex_elf_symbol_version_matches(true, 1u, 0, 0, NULL,
+      false, 0, NULL));
+  assert(vex_elf_symbol_version_matches(true, 4u, 4, 0x1234u, "VER_NEW",
+      false, 0, NULL));
+  assert(!vex_elf_symbol_version_matches(true, (uint16_t)(0x8000u | 4u),
+      4, 0x1234u, "VER_OLD", false, 0, NULL));
+  assert(!vex_elf_symbol_version_matches(false, 0, 0, 0, NULL,
+      true, 0x1234u, "VER_OLD"));
+  assert(vex_elf_symbol_version_matches(false, 0, 0, 0, NULL,
+      false, 0, NULL));
+
   puts("test_elf_version: all tests passed"); return 0;
 }
