@@ -19,6 +19,9 @@
 #include "vexcore.h"
 
 #define SHT_GNU_HASH 0x6ffffff6
+#ifndef PN_XNUM
+#define PN_XNUM 0xffff
+#endif
 
 uint32_t ElfHash(const char *name) {
   uint32_t h = 0, g = 0;
