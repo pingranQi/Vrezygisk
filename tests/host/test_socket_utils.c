@@ -56,6 +56,32 @@ static void test_fd_transfer_is_close_on_exec(void) {
   close(sockets[1]);
 }
 
+static void test_fd_send_to_closed_peer_does_not_raise_sigpipe(void) {
+  int sockets[2];
+  int pipe_fds[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+  assert(pipe(pipe_fds) == 0);
+
+  close(sockets[1]);
+  assert(write_fd(sockets[0], pipe_fds[1]) == -1);
+
+  close(pipe_fds[0]);
+  close(pipe_fds[1]);
+  close(sockets[0]);
+}
+
+static void test_reject_fd_message_without_descriptor(void) {
+  int sockets[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+
+  char payload = 0;
+  assert(write(sockets[0], &payload, sizeof(payload)) == (ssize_t)sizeof(payload));
+  assert(read_fd(sockets[1]) == -1);
+
+  close(sockets[0]);
+  close(sockets[1]);
+}
+
 static void test_reject_oversized_inbound_length(void) {
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
@@ -114,6 +140,8 @@ static void test_reject_oversized_outbound_string(void) {
 int main(void) {
   test_round_trip();
   test_fd_transfer_is_close_on_exec();
+  test_fd_send_to_closed_peer_does_not_raise_sigpipe();
+  test_reject_fd_message_without_descriptor();
   test_reject_oversized_inbound_length();
   test_reject_truncated_payload();
   test_reject_oversized_outbound_string();
