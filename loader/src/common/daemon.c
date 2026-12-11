@@ -20,13 +20,14 @@ static int rezygiskd_connect(uint8_t retry) {
     .sun_family = AF_UNIX,
     .sun_path = { 0 }
   };
-  /*
-    INFO: Application must assume that sun_path can hold _POSIX_PATH_MAX characters.
-
-    Sources:
-     - https://pubs.opengroup.org/onlinepubs/009696699/basedefs/sys/un.h.html
-  */
-  strcpy(addr.sun_path, TMP_PATH "/" SOCKET_FILE_NAME);
+  _Static_assert(sizeof(TMP_PATH "/" SOCKET_FILE_NAME) <= sizeof(addr.sun_path),
+                 "daemon socket path does not fit sockaddr_un.sun_path");
+  int path_len = snprintf(addr.sun_path, sizeof(addr.sun_path),
+                          "%s/%s", TMP_PATH, SOCKET_FILE_NAME);
+  if (path_len < 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
+    LOGE("Daemon socket path does not fit sockaddr_un.sun_path");
+    return -1;
+  }
 
   retry++;
   while (--retry) {
