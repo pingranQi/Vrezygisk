@@ -157,6 +157,11 @@ int read_fd(int fd) {
 }
 
 ssize_t write_string(int fd, const char *str) {
+  if (str == NULL) {
+    LOGE("Failed to write string: NULL input.\\n");
+    return -1;
+  }
+
   size_t str_len = strlen(str);
   /* Reject oversized IPC fields before writing a frame the peer will refuse. */
   if (str_len > (1u << 20)) {
