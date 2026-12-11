@@ -150,6 +150,11 @@ int read_fd(int fd) {
 
 ssize_t write_string(int fd, const char *str) {
   size_t str_len = strlen(str);
+  /* Reject oversized IPC fields before writing a frame the peer will refuse. */
+  if (str_len > (1u << 20)) {
+    LOGE("Failed to write string: Length %zu is out of bounds.\\n", str_len);
+    return -1;
+  }
   ssize_t write_bytes = write_loop(fd, &str_len, sizeof(size_t));
   if (write_bytes != (ssize_t)sizeof(size_t)) {
     LOGE("Failed to write string length: Not all bytes were written (%zd != %zu).\n", write_bytes, sizeof(size_t));
@@ -173,6 +178,12 @@ char *read_string(int fd) {
   if (read_bytes != (ssize_t)sizeof(size_t)) {
     LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).\n", read_bytes, sizeof(size_t));
 
+    return NULL;
+  }
+
+  /* A peer-controlled length must not drive an unbounded allocation. */
+  if (str_len > (1u << 20)) {
+    LOGE("Failed to read string: Length %zu is out of bounds.\\n", str_len);
     return NULL;
   }
 
