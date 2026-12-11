@@ -77,3 +77,15 @@ A change is complete only when:
 - Current CI checks host regression tests, NDK builds and archive layout.
 - Current published README describes ARM64-only runtime packaging.
 - This document is a plan, not a claim that the listed work is already implemented.
+
+## Implemented on the optimization branch
+
+The following P0 changes are implemented on `optimization/nyazygisk-yukizygisk-audit`:
+
+- Stream primitives and string frames use exact-length I/O with EINTR retry and explicit EOF/error handling.
+- String reads reject null/zero-capacity destinations and oversized frames before copying.
+- SCM_RIGHTS transfer validates the marker byte, ancillary-data shape, descriptor count and truncation; received descriptors are close-on-exec, and error paths close descriptors already installed by the kernel.
+- Host tests cover fragmented stream writes, peer EOF and successful close-on-exec descriptor transfer.
+- CI run 48761022802 passed both APatch and KernelSU package jobs, including host regression tests and archive checks.
+
+Android runtime/device validation remains outstanding. The CI result does not establish behavior across all Android API levels, kernels or root-manager versions.
