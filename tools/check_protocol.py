@@ -39,6 +39,8 @@ def enum_shift_flags(source: str, name: str) -> dict[str, int]:
         item = item.strip()
         if not item:
             continue
+        if not item.startswith("PROCESS_"):
+            continue
         match = re.fullmatch(
             r"(PROCESS_[A-Za-z0-9_]+)\s*=\s*\(\s*1u?\s*<<\s*(\d+)\s*\)",
             item,
