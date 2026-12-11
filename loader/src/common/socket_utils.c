@@ -152,7 +152,7 @@ ssize_t write_string(int fd, const char *str) {
   size_t str_len = strlen(str);
   /* Reject oversized IPC fields before writing a frame the peer will refuse. */
   if (str_len > (1u << 20)) {
-    LOGE("Failed to write string: Length %zu is out of bounds.\\n", str_len);
+    LOGE("Failed to write string: Length %zu is out of bounds.\n", str_len);
     return -1;
   }
   ssize_t write_bytes = write_loop(fd, &str_len, sizeof(size_t));
@@ -183,7 +183,7 @@ char *read_string(int fd) {
 
   /* A peer-controlled length must not drive an unbounded allocation. */
   if (str_len > (1u << 20)) {
-    LOGE("Failed to read string: Length %zu is out of bounds.\\n", str_len);
+    LOGE("Failed to read string: Length %zu is out of bounds.\n", str_len);
     return NULL;
   }
 
