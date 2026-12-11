@@ -13,6 +13,7 @@
 #include "daemon.h"
 
 #define SOCKET_FILE_NAME "cp64.sock"
+#define REZYGISKD_MODULES_MAX 4096u
 
 static int rezygiskd_connect(uint8_t retry) {
   struct sockaddr_un addr = {
@@ -125,6 +126,14 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
   safe_read(read_uint32_t(fd, (uint32_t *)&info->pid), "pid", return);
 
   safe_read(read_size_t(fd, &info->modules.modules_count), "modules count", return);
+  if (info->modules.modules_count > REZYGISKD_MODULES_MAX) {
+    LOGE("Daemon module count %zu exceeds the limit %u",
+         info->modules.modules_count, REZYGISKD_MODULES_MAX);
+    info->modules.modules_count = 0;
+    info->modules.modules = NULL;
+    close(fd);
+    return;
+  }
   if (info->modules.modules_count == 0) {
     info->modules.modules = NULL;
 
@@ -224,6 +233,9 @@ void free_rezygisk_info(struct rezygisk_info *info) {
 }
 
 bool rezygiskd_read_modules(struct zygisk_modules *modules) {
+  modules->modules = NULL;
+  modules->modules_count = 0;
+
   int fd = rezygiskd_connect(1);
   if (fd == -1) return false;
 
@@ -231,8 +243,17 @@ bool rezygiskd_read_modules(struct zygisk_modules *modules) {
 
   size_t len = 0;
   safe_read(read_size_t(fd, &len), "modules count", return false);
+  if (len > REZYGISKD_MODULES_MAX) {
+    LOGE("Daemon module count %zu exceeds the limit %u", len, REZYGISKD_MODULES_MAX);
+    close(fd);
+    return false;
+  }
+  if (len == 0) {
+    close(fd);
+    return true;
+  }
 
-  modules->modules = malloc(len * sizeof(char *));
+  modules->modules = calloc(len, sizeof(char *));
   if (!modules->modules) {
     PLOGE("allocating modules name memory");
 
