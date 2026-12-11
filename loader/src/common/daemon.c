@@ -13,6 +13,7 @@
 #include "daemon.h"
 
 #define SOCKET_FILE_NAME "cp64.sock"
+#define MAX_DAEMON_MODULES 4096U
 
 static int rezygiskd_connect(uint8_t retry) {
   struct sockaddr_un addr = {
@@ -125,6 +126,13 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
   safe_read(read_uint32_t(fd, (uint32_t *)&info->pid), "pid", return);
 
   safe_read(read_size_t(fd, &info->modules.modules_count), "modules count", return);
+  if (info->modules.modules_count > MAX_DAEMON_MODULES) {
+    LOGE("Refusing unreasonable module count: %zu", info->modules.modules_count);
+    info->modules.modules_count = 0;
+    info->modules.modules = NULL;
+    close(fd);
+    return;
+  }
   if (info->modules.modules_count == 0) {
     info->modules.modules = NULL;
 
@@ -231,9 +239,16 @@ bool rezygiskd_read_modules(struct zygisk_modules *modules) {
 
   size_t len = 0;
   safe_read(read_size_t(fd, &len), "modules count", return false);
+  if (len > MAX_DAEMON_MODULES || len > SIZE_MAX / sizeof(char *)) {
+    LOGE("Refusing unreasonable module count: %zu", len);
+    close(fd);
+    modules->modules = NULL;
+    modules->modules_count = 0;
+    return false;
+  }
 
-  modules->modules = malloc(len * sizeof(char *));
-  if (!modules->modules) {
+  modules->modules = len == 0 ? NULL : malloc(len * sizeof(char *));
+  if (len != 0 && !modules->modules) {
     PLOGE("allocating modules name memory");
 
     close(fd);
