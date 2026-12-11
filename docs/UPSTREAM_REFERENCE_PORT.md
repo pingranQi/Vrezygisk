@@ -10,19 +10,19 @@ This is a reference-driven port, not a wholesale merge. Every candidate change m
 
 - Base branch: `main`
 - Base commit: `e545fa0b8e0e5dead77ac5a3d370fbc0baee4836`
-- Vrezygisk is an ARM64-only C implementation with KernelSU and APatch/Magisk build flavors.
+- Vrezygisk is a ReZygisk-derived, ARM64-only C implementation with KernelSU and APatch/Magisk build flavors. The current build pins Android NDK `30.0.16248370`.
 - Existing external dependencies include PLTI and CSOLoader.
 
 ## Upstream references
 
 | Project | Upstream | License reported by GitHub | Architectural model |
 |---|---|---|---|
-| NyaZygisk | https://github.com/HSSkyBoy/NyaZygisk | GPL-3.0 | C++ userspace daemon/ptrace architecture; Magisk Zygisk + ZN API support |
-| YukiZygisk | https://github.com/Rouyashiki/YukiZygisk | Apache-2.0 | Kernel-assisted implementation with C/C++ userspace components and UAPI |
+| NyaZygisk | https://github.com/HSSkyBoy/NyaZygisk | GPL-3.0 | C++/Rust userspace daemon and ptrace architecture; Magisk Zygisk + ZN API support |
+| YukiZygisk | https://github.com/Rouyashiki/YukiZygisk | Apache-2.0 userspace; GPL-2.0 kernel portion | Kernel-assisted implementation with C/C++ userspace components and UAPI |
 
-License metadata is not a substitute for reviewing each source file, vendored dependency, generated file, and submodule. Preserve copyright/SPDX notices and record source commit IDs before copying any code. Do not copy code until compatibility has been reviewed against Vrezygisk's AGPL-3.0 distribution.
+Vrezygisk's repository metadata and top-level `LICENSE` identify GPL-3.0, correcting the earlier AGPL-3.0 assumption. NyaZygisk is GPL-3.0; YukiZygisk documents Apache-2.0 for original userspace work and GPL-2.0 for kernel code. License metadata is not a substitute for reviewing each source file, vendored dependency, generated file, and submodule. Preserve copyright/SPDX notices and record source commit IDs before copying code.
 
-## Port candidates
+## Pinned reference snapshots\n\n- NyaZygisk `main`: `38cb3b7ba25037607d40d08e266a48249b46bc67` (2026-12-11).\n- YukiZygisk `main`: `bcf6fd1081cc5020663e20dc308902c07155de2c` (2026-12-11).\n- Vrezygisk integration branch baseline: `e545fa0b8e0e5dead77ac5a3d370fbc0baee4836`.\n\nThese are research pins, not vendored dependencies. Refresh the pins only after reviewing upstream diffs.\n\n## Port candidates
 
 ### NyaZygisk — review as design/test references
 
