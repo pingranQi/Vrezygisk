@@ -223,8 +223,11 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
   if (memcmp(img->header->e_ident, ELFMAG, SELFMAG) != 0 ||
       img->header->e_ident[EI_CLASS] != (sizeof(void *) == 8 ? ELFCLASS64 : ELFCLASS32) ||
       img->header->e_ident[EI_DATA] != ELFDATA2LSB ||
+      img->header->e_ident[EI_VERSION] != EV_CURRENT ||
       img->header->e_version != EV_CURRENT ||
-      img->header->e_ehsize != sizeof(ElfW(Ehdr))) {
+      img->header->e_ehsize != sizeof(ElfW(Ehdr)) ||
+      (img->header->e_type != ET_DYN && img->header->e_type != ET_EXEC) ||
+      img->header->e_phnum == PN_XNUM) {
     LOGE("Invalid ELF header for %s", elf);
 
     ElfImg_destroy(img);
