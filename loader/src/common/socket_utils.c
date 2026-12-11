@@ -94,7 +94,7 @@ ssize_t write_fd(int fd, int sendfd) {
 
   memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
 
-  ssize_t ret = sendmsg(fd, &msg, 0);
+  ssize_t ret = sendmsg(fd, &msg, MSG_NOSIGNAL);
   if (ret == -1) {
     PLOGE("sendmsg");
 
@@ -121,6 +121,10 @@ int read_fd(int fd) {
 
   /* Set close-on-exec atomically to avoid leaking received descriptors. */
   ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC));
+  if (ret == -1) {
+    PLOGE("recvmsg");
+    return -1;
+  }
 
   int received_fd = -1;
   size_t received_count = 0;
