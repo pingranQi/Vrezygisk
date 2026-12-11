@@ -242,7 +242,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     LOGW("Section header table missing in %s", elf);
   } else {
     if (img->header->e_shentsize != sizeof(ElfW(Shdr)) ||
-        img->header->e_shoff % alignof(ElfW(Shdr)) != 0 ||
+        img->header->e_shoff % _Alignof(ElfW(Shdr)) != 0 ||
         !elf_file_table_valid(img->size, img->header->e_shoff,
                               img->header->e_shnum, img->header->e_shentsize,
                               sizeof(ElfW(Shdr)))) {
@@ -256,7 +256,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
   if (img->header->e_phnum == 0 || img->header->e_phoff == 0) {
     LOGW("Program header table missing in %s", elf);
   } else if (img->header->e_phentsize != sizeof(ElfW(Phdr)) ||
-             img->header->e_phoff % alignof(ElfW(Phdr)) != 0 ||
+             img->header->e_phoff % _Alignof(ElfW(Phdr)) != 0 ||
              !elf_file_table_valid(img->size, img->header->e_phoff,
                                    img->header->e_phnum, img->header->e_phentsize,
                                    sizeof(ElfW(Phdr)))) {
@@ -315,7 +315,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
 
       switch (section_h->sh_type) {
         case SHT_DYNSYM: {
-          if (section_h->sh_offset % alignof(ElfW(Sym)) != 0 ||
+          if (section_h->sh_offset % _Alignof(ElfW(Sym)) != 0 ||
               section_h->sh_entsize != sizeof(ElfW(Sym)) ||
               section_h->sh_size % sizeof(ElfW(Sym)) != 0) {
             LOGE("Invalid .dynsym entry size in %s", elf);
@@ -330,7 +330,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
         }
         case SHT_SYMTAB: {
           if (strcmp(sname, ".symtab") == 0) {
-            if (section_h->sh_offset % alignof(ElfW(Sym)) != 0 ||
+            if (section_h->sh_offset % _Alignof(ElfW(Sym)) != 0 ||
                 section_h->sh_entsize != sizeof(ElfW(Sym)) ||
                 section_h->sh_size % sizeof(ElfW(Sym)) != 0) {
               LOGE("Invalid .symtab entry size in %s", elf);
@@ -355,7 +355,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
         case SHT_STRTAB: break;
         case SHT_PROGBITS: break;
         case SHT_HASH: {
-          if (section_h->sh_offset % alignof(ElfW(Word)) != 0) {
+          if (section_h->sh_offset % _Alignof(ElfW(Word)) != 0) {
             LOGE("Misaligned SHT_HASH section in %s", elf);
             ElfImg_destroy(img);
             return NULL;
@@ -382,7 +382,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
           break;
         }
         case SHT_GNU_HASH: {
-          if (section_h->sh_offset % alignof(uintptr_t) != 0) {
+          if (section_h->sh_offset % _Alignof(uintptr_t) != 0) {
             LOGE("Misaligned SHT_GNU_HASH section in %s", elf);
             ElfImg_destroy(img);
             return NULL;
