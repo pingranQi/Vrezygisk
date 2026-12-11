@@ -17,6 +17,10 @@ CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-poin
 
 # P0: exact stream framing under short reads/writes and peer EOF.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_io_full.c" -o "$TMP_DIR/test_io_full"
+
+# P0: SCM_RIGHTS transfer validates ancillary data and sets close-on-exec.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_fd_transfer.c" -o "$TMP_DIR/test_fd_transfer"
+"$TMP_DIR/test_fd_transfer"
 "$TMP_DIR/test_io_full"
 
 # P0: parser fixtures for mountinfo tokenization and escaped paths.
