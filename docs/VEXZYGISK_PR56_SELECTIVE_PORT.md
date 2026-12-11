@@ -26,6 +26,15 @@ The existing wire format is intentionally retained; VexZygisk's uint32 length-pr
 
 The broader timeout/retry and daemon state-machine changes remain deferred: the current EAGAIN retry loops need coordinated redesign and bounded-I/O tests before socket timeouts can be relied on.
 
+### Daemon response allocation bound
+
+- Cap daemon-reported module counts at 4096 before allocating pointer arrays in both GetInfo and ReadModules responses.
+- Initialize ReadModules output to an empty state before connecting, and treat a zero-module response as a successful empty result.
+- Use zero-initialized allocation so partial cleanup remains safe.
+- File: `loader/src/common/daemon.c`.
+
+This applies the bounded-allocation principle to a second peer-controlled length field; it does not change module ordering or root-manager decisions.
+
 ### Small CI guard: protocol definition consistency
 
 - Compare daemon and loader action enum ordering.
