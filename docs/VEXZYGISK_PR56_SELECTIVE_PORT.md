@@ -26,6 +26,15 @@ The existing wire format is intentionally retained; VexZygisk's uint32 length-pr
 
 The broader timeout/retry and daemon state-machine changes remain deferred: the current EAGAIN retry loops need coordinated redesign and bounded-I/O tests before socket timeouts can be relied on.
 
+### Companion worker descriptor ownership
+
+- Close the client descriptor if the worker's initial `fstat()` fails.
+- After the module callback returns, close the descriptor only when device, inode and file type still match the original object.
+- This avoids leaking an owned descriptor on early failure and reduces accidental closure of a descriptor that the module has already closed and reused.
+- File: `zygiskd/src/companion.c`.
+
+The callback/descriptor lifecycle still needs on-device stress testing with real companion modules; host CI only verifies compilation.
+
 ### Daemon response allocation bound
 
 - Cap daemon-reported module counts at 4096 before allocating pointer arrays in both GetInfo and ReadModules responses.
