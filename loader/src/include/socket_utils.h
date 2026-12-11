@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/* Bound IPC allocations even when the peer sends a corrupt length. */
+#define SOCKET_MAX_STRING_LENGTH (1024U * 1024U)
+
 #include <sys/types.h>
 
 ssize_t write_loop(int fd, const void *buf, size_t count);
