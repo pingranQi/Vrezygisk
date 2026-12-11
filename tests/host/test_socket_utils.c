@@ -86,6 +86,14 @@ static void test_reject_truncated_payload(void) {
   close(pair[1]);
 }
 
+static void test_reject_null_outbound_string(void) {
+  int pair[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+  assert(write_string(pair[0], NULL) == -1);
+  close(pair[0]);
+  close(pair[1]);
+}
+
 static void test_reject_oversized_outbound_string(void) {
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
@@ -109,6 +117,7 @@ int main(void) {
   test_reject_oversized_inbound_length();
   test_reject_truncated_payload();
   test_reject_oversized_outbound_string();
+  test_reject_null_outbound_string();
   puts("test_socket_utils: all tests passed");
   return 0;
 }
