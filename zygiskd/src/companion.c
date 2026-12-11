@@ -57,6 +57,8 @@ void *entry_thread(void *arg) {
   if (fstat(fd, &st0) == -1) {
     LOGE(" - Failed to get initial client fd stats: %s", strerror(errno));
 
+    /* The worker owns this descriptor even when its initial validation fails. */
+    close(fd);
     free(args);
 
     return NULL;
@@ -64,14 +66,16 @@ void *entry_thread(void *arg) {
 
   module_entry(fd);
 
-  /* INFO: Only attempt to close the client fd if it appears to be the same file
-             and if we can successfully stat it again. This prevents double closes
-             if the module companion already closed the fd.
-  */
+  /*
+   * Close only if the descriptor still refers to the same object. Comparing
+   * device, inode and file type reduces the chance of closing an unrelated fd
+   * that the module allocated after it closed the original descriptor.
+   */
   struct stat st1;
-  if (fstat(fd, &st1) != -1 && st0.st_ino == st1.st_ino) {
-    LOGI(" - Client fd changed after module entry");
-
+  if (fstat(fd, &st1) == 0 &&
+      st0.st_dev == st1.st_dev &&
+      st0.st_ino == st1.st_ino &&
+      (st0.st_mode & S_IFMT) == (st1.st_mode & S_IFMT)) {
     close(fd);
   }
 
