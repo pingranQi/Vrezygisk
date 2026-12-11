@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <fcntl.h>
 #include <sys/auxv.h>
@@ -376,6 +377,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
 
             size_t remaining = section_h->sh_size - 4 * sizeof(ElfW(Word));
             bool hash_header_valid =
+                img->gnu_shift2_ < 32 &&
                 img->gnu_bloom_size_ > 0 &&
                 img->gnu_bloom_size_ <= remaining / sizeof(uintptr_t);
             if (hash_header_valid) {
@@ -390,11 +392,35 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
               img->gnu_bucket_ = (uint32_t *)(img->gnu_bloom_filter_ + img->gnu_bloom_size_);
               img->gnu_chain_ = img->gnu_bucket_ + img->gnu_nbucket_;
 
-              uintptr_t chain_start_offset = (uintptr_t)img->gnu_chain_ - (uintptr_t)img->header;
-              if (chain_start_offset < section_h->sh_offset || chain_start_offset >= section_h->sh_offset + section_h->sh_size) {
-                LOGW("Calculated GNU hash chain seems out of bounds for section %s", sname);
+              /* Validate every GNU chain walk before passing pointers to lookup code. */
+              size_t chain_count = remaining / sizeof(uint32_t);
+              for (size_t bucket_index = 0;
+                   bucket_index < img->gnu_nbucket_ && hash_header_valid;
+                   ++bucket_index) {
+                uint32_t symbol_index = img->gnu_bucket_[bucket_index];
+                if (symbol_index == 0) continue;
+                if (symbol_index < img->gnu_symndx_ ||
+                    (size_t)(symbol_index - img->gnu_symndx_) >= chain_count) {
+                  hash_header_valid = false;
+                  break;
+                }
+                size_t chain_index = (size_t)(symbol_index - img->gnu_symndx_);
+                bool terminated = false;
+                while (chain_index < chain_count) {
+                  if ((img->gnu_chain_[chain_index++] & 1U) != 0) {
+                    terminated = true;
+                    break;
+                  }
+                }
+                if (!terminated) hash_header_valid = false;
+              }
 
+              if (!hash_header_valid) {
+                LOGW("Invalid or unterminated GNU hash chain in section %s", sname);
                 img->gnu_nbucket_ = 0;
+                img->gnu_bloom_filter_ = NULL;
+                img->gnu_bucket_ = NULL;
+                img->gnu_chain_ = NULL;
               }
             } else {
               LOGW("Invalid SHT_GNU_HASH size or parameters in section %s", sname);
