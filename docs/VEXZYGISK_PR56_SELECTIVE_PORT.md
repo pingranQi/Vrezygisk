@@ -75,3 +75,4 @@ No port of process/mapping concealment, ptrace cleanup, anonymous remapping, pro
 - `snprintf()` failures and outputs that do not fit the destination buffer now fail closed; module metadata lookup releases the received module-name allocation before taking the existing cleanup path.
 - This is a local path-construction hardening change. It does not alter daemon wire framing, module ordering, mount-namespace behavior, or authorization decisions.
 - Validation: covered by the KernelSU/APatch CI build and host test workflow; runtime mount-namespace behavior still requires device validation.
+- The daemon's fixed Unix-socket path now has a compile-time `sun_path` capacity assertion plus a checked `snprintf()` construction, preventing future path changes from silently truncating the address.
