@@ -107,13 +107,11 @@ ssize_t write_fd(int fd, int sendfd) {
 /* TODO: Standardize how to log errors */
 int read_fd(int fd) {
   char cmsgbuf[CMSG_SPACE(sizeof(int))];
-
-  int cnt = 1;
+  char payload = 0;
   struct iovec iov = {
-    .iov_base = &cnt,
-    .iov_len = sizeof(cnt)
+    .iov_base = &payload,
+    .iov_len = sizeof(payload)
   };
-
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
@@ -121,31 +119,40 @@ int read_fd(int fd) {
     .msg_controllen = sizeof(cmsgbuf)
   };
 
-  ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL));
-  if (ret == -1) {
-    PLOGE("recvmsg");
-
+  /* Set close-on-exec atomically to avoid leaking received descriptors. */
+  ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC));
+  if (ret != (ssize_t)sizeof(payload)) {
+    if (ret == -1) PLOGE("recvmsg");
+    else LOGE("read_fd received an incomplete control-message payload");
     return -1;
   }
 
-  struct cmsghdr *cmsg;
-  int sendfd = -1;
+  int received_fd = -1;
+  size_t received_count = 0;
+  for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+       cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len < CMSG_LEN(0)) continue;
 
-  for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS || cmsg->cmsg_len < CMSG_LEN(sizeof(int))) continue;
+    size_t data_len = cmsg->cmsg_len - CMSG_LEN(0);
+    if (data_len % sizeof(int) != 0) continue;
 
-    memcpy(&sendfd, CMSG_DATA(cmsg), sizeof(int));
-
-    break;
+    size_t count = data_len / sizeof(int);
+    const int *fds = (const int *)CMSG_DATA(cmsg);
+    for (size_t i = 0; i < count; ++i) {
+      if (received_count++ == 0) received_fd = fds[i];
+      else close(fds[i]);
+    }
   }
 
-  if (sendfd == -1) {
-    LOGE("Failed to receive fd in read_fd: No valid fd found in control message");
-
+  if ((msg.msg_flags & MSG_CTRUNC) != 0 || received_count != 1 ||
+      received_fd < 0) {
+    if (received_fd >= 0) close(received_fd);
+    LOGE("Failed to receive exactly one complete fd in read_fd");
     return -1;
   }
 
-  return sendfd;
+  return received_fd;
 }
 
 ssize_t write_string(int fd, const char *str) {
