@@ -23,6 +23,7 @@
 #include "utils.h"
 #include "mountinfo_parser.h"
 #include "io_full.h"
+#include "fd_transfer.h"
 
 bool switch_mount_namespace(pid_t pid) {
   char path[PATH_MAX];
@@ -214,79 +215,18 @@ int unix_listener_from_path(const char *restrict path) {
 }
 
 ssize_t write_fd(int fd, int sendfd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
-  char buf[1] = { 0 };
-
-  struct iovec iov = {
-    .iov_base = buf,
-    .iov_len = sizeof(buf)
-  };
-
-  struct msghdr msg = {
-    .msg_iov = &iov,
-    .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
-  };
-
-  struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-  cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-  cmsg->cmsg_level = SOL_SOCKET;
-  cmsg->cmsg_type = SCM_RIGHTS;
-
-  memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
-
-  ssize_t ret = sendmsg(fd, &msg, 0);
-  if (ret == -1) {
-    LOGE("sendmsg: %s", strerror(errno));
-
+  if (vex_send_fd(fd, sendfd) == -1) {
+    LOGE("sendmsg(SCM_RIGHTS): %s", strerror(errno));
     return -1;
   }
-
-  return ret;
+  return 1;
 }
 
 int read_fd(int fd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
-
-  int cnt = 1;
-  struct iovec iov = {
-    .iov_base = &cnt,
-    .iov_len = sizeof(cnt)
-  };
-
-  struct msghdr msg = {
-    .msg_iov = &iov,
-    .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
-  };
-
-  ssize_t ret = recvmsg(fd, &msg, MSG_WAITALL);
-  if (ret == -1) {
-    LOGE("recvmsg: %s", strerror(errno));
-
-    return -1;
-  }
-
-  struct cmsghdr *cmsg;
-  int sendfd = -1;
-
-  for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS || cmsg->cmsg_len < CMSG_LEN(sizeof(int))) continue;
-
-    memcpy(&sendfd, CMSG_DATA(cmsg), sizeof(int));
-
-    break;
-  }
-
-  if (sendfd == -1) {
-    LOGE("Failed to receive fd: No valid fd found in ancillary data.");
-
-    return -1;
-  }
-
-  return sendfd;
+  int received = vex_recv_fd(fd);
+  if (received == -1)
+    LOGE("recvmsg(SCM_RIGHTS): %s", strerror(errno));
+  return received;
 }
 
 #define write_func(type)                                      \
