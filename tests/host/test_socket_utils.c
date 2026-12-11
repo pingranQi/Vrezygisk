@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,32 @@ static void test_round_trip(void) {
   free(value);
   close(pair[0]);
   close(pair[1]);
+}
+
+static void test_fd_transfer_is_close_on_exec(void) {
+  int sockets[2];
+  int pipe_fds[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+  assert(pipe(pipe_fds) == 0);
+
+  assert(write_fd(sockets[0], pipe_fds[1]) == 1);
+  int received = read_fd(sockets[1]);
+  assert(received >= 0);
+
+  int descriptor_flags = fcntl(received, F_GETFD);
+  assert(descriptor_flags >= 0);
+  assert((descriptor_flags & FD_CLOEXEC) != 0);
+
+  assert(write(received, "x", 1) == 1);
+  char value = 0;
+  assert(read(pipe_fds[0], &value, 1) == 1);
+  assert(value == 'x');
+
+  close(received);
+  close(pipe_fds[0]);
+  close(pipe_fds[1]);
+  close(sockets[0]);
+  close(sockets[1]);
 }
 
 static void test_reject_oversized_inbound_length(void) {
@@ -78,6 +105,7 @@ static void test_reject_oversized_outbound_string(void) {
 
 int main(void) {
   test_round_trip();
+  test_fd_transfer_is_close_on_exec();
   test_reject_oversized_inbound_length();
   test_reject_truncated_payload();
   test_reject_oversized_outbound_string();
