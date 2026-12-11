@@ -118,9 +118,9 @@ bool monitor_events_running = true;
 typedef void (*monitor_event_callback_t)();
 
 bool monitor_events_init() {
-  monitor_epoll_fd = epoll_create(1);
+  monitor_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
   if (monitor_epoll_fd == -1) {
-    PLOGE("epoll_create");
+    PLOGE("epoll_create1");
 
     return false;
   }
@@ -161,7 +161,7 @@ void monitor_events_loop() {
 
     for (int i = 0; i < nfds; i++) {
       if (events[i].events & (EPOLLERR | EPOLLHUP)) {
-        LOGE("Failed event on fd %d: %s", ((struct epoll_event *)&events[i])->data.fd, strerror(errno));
+        LOGE("epoll event error/hangup for callback %p (events=0x%x)", events[i].data.ptr, events[i].events);
 
         monitor_events_running = false;
 
@@ -193,12 +193,20 @@ bool rezygiskd_listener_init() {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = sprintf(addr.sun_path, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  int path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  if (path_len < 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
+    errno = ENAMETOOLONG;
+    PLOGE("monitor socket path");
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
+    return false;
+  }
 
-  socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
+  socklen_t socklen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)path_len + 1);
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
     PLOGE("bind socket");
-
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
     return false;
   }
 
@@ -1200,9 +1208,14 @@ int send_control_command(enum rezygiskd_command cmd) {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  int path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  if (path_len < 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
+    errno = ENAMETOOLONG;
+    close(sockfd);
+    return -1;
+  }
 
-  socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
+  socklen_t socklen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)path_len + 1);
 
   struct rzd_msg_header msg = {
     .cmd = cmd,
