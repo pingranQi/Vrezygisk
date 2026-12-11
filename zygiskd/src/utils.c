@@ -22,6 +22,7 @@
 
 #include "utils.h"
 #include "mountinfo_parser.h"
+#include "io_full.h"
 
 bool switch_mount_namespace(pid_t pid) {
   char path[PATH_MAX];
@@ -288,14 +289,16 @@ int read_fd(int fd) {
   return sendfd;
 }
 
-#define write_func(type)                    \
-  ssize_t write_## type(int fd, type val) { \
-    return write(fd, &val, sizeof(type));   \
+#define write_func(type)                                      \
+  ssize_t write_## type(int fd, type val) {                     \
+    return vex_write_full(fd, &val, sizeof(type)) == 0           \
+        ? (ssize_t)sizeof(type) : -1;                            \
   }
 
-#define read_func(type)                     \
-  ssize_t read_## type(int fd, type *val) { \
-    return read(fd, val, sizeof(type));     \
+#define read_func(type)                                       \
+  ssize_t read_## type(int fd, type *val) {                   \
+    return vex_read_full(fd, val, sizeof(type)) == 0           \
+        ? (ssize_t)sizeof(type) : -1;                          \
   }
 
 write_func(size_t)
@@ -308,49 +311,46 @@ write_func(uint8_t)
 read_func(uint8_t)
 
 ssize_t write_string(int fd, const char *restrict str) {
+  if (str == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+
   size_t str_len = strlen(str);
-  ssize_t written_bytes = write(fd, &str_len, sizeof(size_t));
-  if (written_bytes != sizeof(size_t)) {
-    LOGE("Failed to write string length: Not all bytes were written (%zd != %zu).", written_bytes, sizeof(size_t));
-
+  if (vex_write_full(fd, &str_len, sizeof(str_len)) == -1 ||
+      vex_write_full(fd, str, str_len) == -1) {
+    LOGE("Failed to write complete string frame: %s", strerror(errno));
     return -1;
   }
 
-  written_bytes = write(fd, str, str_len);
-  if ((size_t)written_bytes != str_len) {
-    LOGE("Failed to write string: Not all bytes were written.");
-
-    return -1;
-  }
-
-  return written_bytes;
+  return (ssize_t)str_len;
 }
 
 ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
+  if (buf == NULL || buf_size == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
   size_t str_len = 0;
-  ssize_t read_bytes = read(fd, &str_len, sizeof(size_t));
-  if (read_bytes != (ssize_t)sizeof(size_t)) {
-    LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).", read_bytes, sizeof(size_t));
-
+  if (vex_read_full(fd, &str_len, sizeof(str_len)) == -1) {
+    LOGE("Failed to read complete string length: %s", strerror(errno));
     return -1;
   }
 
-  if (str_len > buf_size - 1) {
-    LOGE("Failed to read string: Buffer is too small (%zu > %zu - 1).", str_len, buf_size);
-
+  if (str_len >= buf_size) {
+    LOGE("Failed to read string: Buffer is too small (%zu >= %zu).", str_len, buf_size);
+    errno = EMSGSIZE;
     return -1;
   }
 
-  read_bytes = read(fd, buf, str_len);
-  if (read_bytes != (ssize_t)str_len) {
-    LOGE("Failed to read string: Promised bytes doesn't exist (%zd != %zu).", read_bytes, str_len);
-
+  if (vex_read_full(fd, buf, str_len) == -1) {
+    LOGE("Failed to read complete string payload: %s", strerror(errno));
     return -1;
   }
 
-  if (str_len > 0) buf[str_len] = '\0';
-
-  return read_bytes;
+  buf[str_len] = '\0';
+  return (ssize_t)str_len;
 }
 
 /* INFO: Cannot use restrict here as execv does not have restrict */
