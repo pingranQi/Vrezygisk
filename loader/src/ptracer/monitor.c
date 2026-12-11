@@ -19,6 +19,7 @@
 #include "utils.h"
 
 #include "monitor.h"
+#include "zygote_targets.h"
 
 #define SOCKET_NAME "init_monitor"
 
@@ -541,10 +542,8 @@ static bool ensure_daemon_created(bool is_64bit) {
     continue;                                                     \
   }
 
-#define APP_PROCESS_64 "/system/bin/app_process64"
-
 #define PRE_INJECT_64                                                   \
-  if (strcmp(program, APP_PROCESS_64) == 0) {                            \
+  if (zygote_program_is_primary(program)) {                            \
     tracer = "./bin/zygisk-ptrace64";                                    \
     if (should_stop_inject64()) {                                        \
       LOGW("64-bit Zygote restarted too many times, stop injecting");    \
@@ -615,7 +614,7 @@ static void respawn_stale_zygote(void) {
 
     char program[PATH_MAX];
     if (get_program(pid, program, sizeof(program)) == -1) continue;
-    if (strcmp(program, APP_PROCESS_64) != 0) continue;
+    if (!zygote_program_is_primary(program)) continue;
     if (!is_arm64_process(pid)) continue;
 
     if (stale_zygote == 0 || pid < stale_zygote) stale_zygote = pid;
@@ -628,7 +627,7 @@ static void respawn_stale_zygote(void) {
   char program[PATH_MAX];
   if (monitor_parent_pid(stale_zygote) != 1 ||
       get_program(stale_zygote, program, sizeof(program)) == -1 ||
-      strcmp(program, APP_PROCESS_64) != 0 ||
+      !zygote_program_is_primary(program) ||
       !is_arm64_process(stale_zygote)) {
     LOGW("late-load zygote candidate %d changed during scan; not restarting", stale_zygote);
     return;
@@ -844,7 +843,7 @@ void sigchld_listener_callback() {
                   LOGI("exec tracer command: %s trace %s", tracer, pid_str);
 
                   /* INFO: Only restart companions if it's not the first time */
-                  if (strcmp(program, APP_PROCESS_64) == 0 && count_zygote64 > 1) {
+                  if (zygote_program_is_primary(program) && count_zygote64 > 1) {
                     execl(tracer, basename(tracer), "trace", pid_str, "--restart", NULL);
                   } else {
                     execl(tracer, basename(tracer), "trace", pid_str, NULL);
