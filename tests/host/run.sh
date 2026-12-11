@@ -9,6 +9,10 @@ trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 CC_BIN=${CC:-cc}
 CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer"
 
+# P0: overflow-safe validation of on-disk ELF byte ranges and tables.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_elf_file_bounds.c" -o "$TMP_DIR/test_elf_file_bounds"
+"$TMP_DIR/test_elf_file_bounds"
+
 # P0: bounds-checked ELF hash lookup and ELF64 PLT/GOT relocation parsing.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/loader/src/include" \
   "$ROOT_DIR/loader/src/common/vexcore.c" \
