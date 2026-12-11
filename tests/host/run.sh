@@ -15,6 +15,10 @@ CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-poin
   "$ROOT_DIR/tests/host/test_socket_utils.c" -o "$TMP_DIR/test_socket_utils"
 "$TMP_DIR/test_socket_utils"
 
+# P1: exact zygote host matching is shared by monitor and regression tests.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_zygote_targets.c" -o "$TMP_DIR/test_zygote_targets"
+"$TMP_DIR/test_zygote_targets"
+
 # P0: overflow-safe validation of on-disk ELF byte ranges and tables.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_elf_file_bounds.c" -o "$TMP_DIR/test_elf_file_bounds"
 "$TMP_DIR/test_elf_file_bounds"
