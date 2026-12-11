@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdint.h>
 
 #include <unistd.h>
 #include <sys/socket.h>
@@ -150,6 +151,11 @@ int read_fd(int fd) {
 
 ssize_t write_string(int fd, const char *str) {
   size_t str_len = strlen(str);
+  if (str_len > SOCKET_MAX_STRING_LENGTH) {
+    errno = EMSGSIZE;
+    LOGE("Refusing oversized IPC string (%zu bytes)", str_len);
+    return -1;
+  }
   ssize_t write_bytes = write_loop(fd, &str_len, sizeof(size_t));
   if (write_bytes != (ssize_t)sizeof(size_t)) {
     LOGE("Failed to write string length: Not all bytes were written (%zd != %zu).\n", write_bytes, sizeof(size_t));
@@ -173,6 +179,12 @@ char *read_string(int fd) {
   if (read_bytes != (ssize_t)sizeof(size_t)) {
     LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).\n", read_bytes, sizeof(size_t));
 
+    return NULL;
+  }
+
+  if (str_len > SOCKET_MAX_STRING_LENGTH || str_len == SIZE_MAX) {
+    errno = EMSGSIZE;
+    LOGE("Refusing oversized IPC string (%zu bytes)", str_len);
     return NULL;
   }
 
