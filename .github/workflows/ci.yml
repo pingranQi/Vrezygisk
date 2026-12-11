@@ -24,6 +24,9 @@ jobs:
       - name: Host memory regression tests
         run: sh tests/host/run.sh
 
+      - name: Verify daemon protocol definitions
+        run: python3 tools/check_protocol.py
+
       - name: Setup NDK_PATH
         run: |
           echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
