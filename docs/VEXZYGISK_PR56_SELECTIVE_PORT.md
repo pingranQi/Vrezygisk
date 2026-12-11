@@ -14,7 +14,17 @@ This branch deliberately ports a small, reviewable subset. PR #56 changes 204 fi
 - Keep the existing wire format unchanged, so daemon/loader compatibility is preserved.
 - File: `loader/src/common/socket_utils.c`.
 
-This is intentionally narrower than the source PR's full socket transport rewrite. Timeouts, message framing changes, and daemon retry policy require paired daemon/loader changes and dedicated integration tests; they are not copied piecemeal.
+The existing wire format is intentionally retained; VexZygisk's uint32 length-prefix change is not wire-compatible with Vrezygisk's current size_t framing.
+
+### Small descriptor-transfer hardening
+
+- Receive SCM_RIGHTS descriptors with MSG_CMSG_CLOEXEC, avoiding a fork/exec race that could leak a received descriptor.
+- Require exactly one complete descriptor and reject MSG_CTRUNC or incomplete payloads.
+- Close surplus or rejected descriptors instead of leaking them.
+- Add a host regression test that checks the transferred descriptor is FD_CLOEXEC and remains usable.
+- Files: `loader/src/common/socket_utils.c`, `tests/host/test_socket_utils.c`.
+
+The broader timeout/retry and daemon state-machine changes remain deferred: the current EAGAIN retry loops need coordinated redesign and bounded-I/O tests before socket timeouts can be relied on.
 
 ### Small CI guard: protocol definition consistency
 
@@ -27,7 +37,7 @@ This is intentionally narrower than the source PR's full socket transport rewrit
 
 - **APatch package-config parser rewrite:** valuable CSV and exact-UID handling, but it changes root-grant/denylist decisions. Port only with fixtures covering every supported APatch schema/version and explicit behavior comparison.
 - **Monitor/zygote lifecycle refactor:** potentially valuable fixes for descriptor inheritance and event-loop resilience, but it is a broad state-machine change. Requires process-lifecycle tests and device validation.
-- **ELF/hash/GOT test expansion:** promising. The current branch already has ELF file-boundary regression coverage; symbol/hash/GOT fixtures should be ported after checking API and parser compatibility rather than importing VexZygisk's independent implementation.
+- **ELF/hash/GOT test expansion:** Vrezygisk already contains host tests for bounded GNU/SysV hash lookup and ELF64 PLT/GOT parsing; these are retained and run in the host suite. Additional malformed dynamic-table fixtures can be added separately.
 - **Build and release pipeline changes:** current Vrezygisk CI already builds KernelSU and APatch as separate matrix flavors, validates archive layouts, and runs host tests. VexZygisk's flavor workflow is therefore not copied as-is.
 
 ## Explicitly excluded
