@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <limits.h>
+#include <stddef.h>
 #include <signal.h>
 #include <string.h>
 #include <time.h>
@@ -1145,28 +1146,44 @@ void init_monitor() {
    * pre-existing zygote after init tracing is active. */
   respawn_stale_zygote();
 
-  monitor_events_init();
+  if (!monitor_events_init()) {
+    LOGE("failed to initialize monitor event loop");
+    exit(1);
+  }
 
   if (!rezygiskd_listener_init()) {
     LOGE("failed to create socket");
-
     close(monitor_epoll_fd);
-
+    monitor_epoll_fd = -1;
     exit(1);
   }
 
-  monitor_events_register_event(rezygiskd_listener_callback, monitor_sock_fd, EPOLLIN | EPOLLET);
-
-  if (sigchld_listener_init() == false) {
-    LOGE("failed to create signalfd");
-
+  if (!monitor_events_register_event(rezygiskd_listener_callback, monitor_sock_fd,
+                                     EPOLLIN | EPOLLET)) {
+    LOGE("failed to register monitor socket");
     rezygiskd_listener_stop();
     close(monitor_epoll_fd);
-
+    monitor_epoll_fd = -1;
     exit(1);
   }
 
-  monitor_events_register_event(sigchld_listener_callback, sigchld_signal_fd, EPOLLIN | EPOLLET);
+  if (!sigchld_listener_init()) {
+    LOGE("failed to create signalfd");
+    rezygiskd_listener_stop();
+    close(monitor_epoll_fd);
+    monitor_epoll_fd = -1;
+    exit(1);
+  }
+
+  if (!monitor_events_register_event(sigchld_listener_callback, sigchld_signal_fd,
+                                     EPOLLIN | EPOLLET)) {
+    LOGE("failed to register SIGCHLD event");
+    sigchld_listener_stop();
+    rezygiskd_listener_stop();
+    close(monitor_epoll_fd);
+    monitor_epoll_fd = -1;
+    exit(1);
+  }
 
   monitor_events_loop();
 
