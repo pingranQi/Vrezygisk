@@ -121,11 +121,6 @@ int read_fd(int fd) {
 
   /* Set close-on-exec atomically to avoid leaking received descriptors. */
   ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC));
-  if (ret != (ssize_t)sizeof(payload)) {
-    if (ret == -1) PLOGE("recvmsg");
-    else LOGE("read_fd received an incomplete control-message payload");
-    return -1;
-  }
 
   int received_fd = -1;
   size_t received_count = 0;
@@ -145,7 +140,13 @@ int read_fd(int fd) {
     }
   }
 
-  if ((msg.msg_flags & MSG_CTRUNC) != 0 || received_count != 1 ||
+  if (ret != (ssize_t)sizeof(payload)) {
+    if (ret == -1) PLOGE("recvmsg");
+    else LOGE("read_fd received an incomplete control-message payload");
+  }
+
+  if (ret != (ssize_t)sizeof(payload) ||
+      (msg.msg_flags & MSG_CTRUNC) != 0 || received_count != 1 ||
       received_fd < 0) {
     if (received_fd >= 0) close(received_fd);
     LOGE("Failed to receive exactly one complete fd in read_fd");
