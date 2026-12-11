@@ -68,3 +68,10 @@ No port of process/mapping concealment, ptrace cleanup, anonymous remapping, pro
 - Run `sh tests/host/run.sh`.
 - Run both KernelSU and APatch NDK build/archive jobs.
 - Device-level lifecycle and root-manager compatibility remain unverified until tested on devices.
+
+## Additional bounded-path validation
+
+- Ported the upstream path-truncation checks for module metadata lookup and mount-namespace fd path construction.
+- `snprintf()` failures and outputs that do not fit the destination buffer now fail closed; module metadata lookup releases the received module-name allocation before taking the existing cleanup path.
+- This is a local path-construction hardening change. It does not alter daemon wire framing, module ordering, mount-namespace behavior, or authorization decisions.
+- Validation: covered by the KernelSU/APatch CI build and host test workflow; runtime mount-namespace behavior still requires device validation.
