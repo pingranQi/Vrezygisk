@@ -1291,6 +1291,19 @@ static int open_module_payload(const char *path) {
     return -1;
   }
 
+  struct stat disabled_stat;
+  if (fstatat(module_fd, "disable", &disabled_stat, AT_SYMLINK_NOFOLLOW) == 0) {
+    close(module_fd);
+    errno = ECANCELED;
+    return -1;
+  }
+  if (errno != ENOENT) {
+    saved_errno = errno;
+    close(module_fd);
+    errno = saved_errno;
+    return -1;
+  }
+
   int zygisk_fd = openat(module_fd, "zygisk",
                          O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   saved_errno = errno;
