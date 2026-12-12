@@ -412,6 +412,56 @@ static int spawn_companion(char *argv[], char *name, int lib_fd) {
   exit(0);
 }
 
+static bool remove_module_at(struct Context *context, size_t index) {
+  pthread_mutex_lock(&context->companion_lock);
+  if (index >= context->len) {
+    pthread_mutex_unlock(&context->companion_lock);
+    return false;
+  }
+
+  struct Module *module = &context->modules[index];
+  if (module->companion >= 0) close(module->companion);
+  if (module->lib_fd >= 0) close(module->lib_fd);
+  free(module->name);
+
+  memmove(&context->modules[index], &context->modules[index + 1],
+          (context->len - index - 1) * sizeof(struct Module));
+  context->len--;
+  pthread_mutex_unlock(&context->companion_lock);
+  return true;
+}
+
+static bool send_module_dir_fd(struct Context *context, size_t index, int client_fd) {
+  pthread_mutex_lock(&context->companion_lock);
+  if (index >= context->len) {
+    pthread_mutex_unlock(&context->companion_lock);
+    write_uint8_t(client_fd, 0);
+    return false;
+  }
+
+  char module_dir[PATH_MAX];
+  int path_len = snprintf(module_dir, sizeof(module_dir), "%s/%s",
+                           PATH_MODULES_DIR, context->modules[index].name);
+  if (path_len < 0 || (size_t)path_len >= sizeof(module_dir)) {
+    pthread_mutex_unlock(&context->companion_lock);
+    write_uint8_t(client_fd, 0);
+    return false;
+  }
+
+  int dir_fd = open(module_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (dir_fd == -1) {
+    pthread_mutex_unlock(&context->companion_lock);
+    write_uint8_t(client_fd, 0);
+    return false;
+  }
+
+  bool success = write_fd(client_fd, dir_fd) == 1;
+  close(dir_fd);
+  pthread_mutex_unlock(&context->companion_lock);
+  if (!success) write_uint8_t(client_fd, 0);
+  return success;
+}
+
 struct CompanionRequest {
   struct Context *context;
   char **argv;
@@ -791,36 +841,8 @@ void zygiskd_start(char *argv[]) {
         size_t index = 0;
         ssize_t ret = read_size_t(client_fd, &index);
         ASSURE_SIZE_READ("GetModuleDir", "index", ret, sizeof(index), break);
-
-        if (index >= context.len) {
-          LOGE("Invalid module index: %zu", index);
-
-          ret = write_uint8_t(client_fd, 0);
-          ASSURE_SIZE_WRITE("GetModuleDir", "response", ret, sizeof(uint8_t), break);
-
-          break;
-        }
-
-        char module_dir[PATH_MAX];
-        snprintf(module_dir, PATH_MAX, "%s/%s", PATH_MODULES_DIR, context.modules[index].name);
-
-        int fd = open(module_dir, O_RDONLY);
-        if (fd == -1) {
-          LOGE("Failed opening module directory \"%s\": %s", module_dir, strerror(errno));
-
-          break;
-        }
-
-        if (write_fd(client_fd, fd) == -1) {
-          LOGE("Failed sending module directory \"%s\" fd: %s", module_dir, strerror(errno));
-
-          close(fd);
-
-          break;
-        }
-
-        close(fd);
-
+        if (!send_module_dir_fd(&context, index, client_fd))
+          LOGW("Failed to send module directory fd for index %zu", index);
         break;
       }
       case UpdateMountNamespace: {
@@ -859,35 +881,9 @@ void zygiskd_start(char *argv[]) {
         ssize_t ret = read_size_t(client_fd, &index);
         ASSURE_SIZE_READ("RemoveModule", "index", ret, sizeof(index), break);
 
-        if (index >= context.len) {
-          LOGE("Invalid module index: %zu", index);
-
-          ret = write_uint8_t(client_fd, 0);
-          ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(uint8_t), break);
-
-          break;
-        }
-
-        struct Module *module = &context.modules[index];
-        if (module->companion >= 0) {
-          close(module->companion);
-          module->companion = -1;
-        }
-
-        free(module->name);
-        module->name = NULL;
-
-        if (module->lib_fd >= 0) {
-          close(module->lib_fd);
-          module->lib_fd = -1;
-        }
-
-        memmove(&context.modules[index], &context.modules[index + 1], (context.len - index - 1) * sizeof(struct Module));
-        context.len--;
-
-        ret = write_uint8_t(client_fd, 1);
-        ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(uint8_t), break);
-
+        uint8_t removed = remove_module_at(&context, index) ? 1 : 0;
+        ret = write_uint8_t(client_fd, removed);
+        ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(removed), break);
         break;
       }
     }
