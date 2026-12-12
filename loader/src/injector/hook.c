@@ -1235,12 +1235,26 @@ static bool load_modules_only(void) {
     return false;
   }
 
-  zygisk_modules = (struct rezygisk_module *)malloc(ms.modules_count * sizeof(struct rezygisk_module));
+  zygisk_modules = (struct rezygisk_module *)calloc(ms.modules_count, sizeof(struct rezygisk_module));
   if (!zygisk_modules) {
     LOGE("Failed to allocate memory for modules");
 
     free_modules(&ms);
 
+    return false;
+  }
+
+  /*
+   * Keep daemon indices stable while walking the original module snapshot.
+   * Remove failed entries only after loading, in descending index order:
+   * daemon-side memmove then cannot shift any index still pending removal.
+   */
+  bool *remove_modules = ms.modules_count ? calloc(ms.modules_count, sizeof(bool)) : NULL;
+  if (ms.modules_count && !remove_modules) {
+    LOGE("Failed to allocate module removal bitmap");
+    free(zygisk_modules);
+    zygisk_modules = NULL;
+    free_modules(&ms);
     return false;
   }
 
@@ -1255,7 +1269,7 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      remove_modules[i] = true;
 
       continue;
     }
@@ -1266,7 +1280,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      remove_modules[i] = true;
 
       continue;
     }
@@ -1280,7 +1294,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      remove_modules[i] = true;
 
       continue;
     }
@@ -1295,6 +1309,20 @@ static bool load_modules_only(void) {
     zygisk_module_length++;
   }
 
+  /*
+   * Remove failed daemon entries from highest to lowest index. This keeps
+   * all lower pending indices valid while daemon RemoveModule compacts its
+   * array with memmove.
+   */
+  for (size_t i = ms.modules_count; i > 0; i--) {
+    size_t index = i - 1;
+    if (!remove_modules[index]) continue;
+    if (!rezygiskd_remove_module(index)) {
+      LOGE("Failed to remove unavailable module at daemon index %zu", index);
+    }
+  }
+
+  free(remove_modules);
   free_modules(&ms);
 
   return true;
