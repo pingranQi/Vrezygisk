@@ -15,6 +15,13 @@ CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-poin
   "$ROOT_DIR/tests/host/test_socket_utils.c" -o "$TMP_DIR/test_socket_utils"
 "$TMP_DIR/test_socket_utils"
 
+# P1: monitor state machine and epoll/eventfd lifecycle regression tests.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_monitor_state.c" -o "$TMP_DIR/test_monitor_state"
+"$TMP_DIR/test_monitor_state"
+"$CC_BIN" $CFLAGS -pthread "$ROOT_DIR/loader/src/ptracer/monitor_event_loop.c" \
+  "$ROOT_DIR/tests/host/test_monitor_event_loop.c" -o "$TMP_DIR/test_monitor_event_loop"
+"$TMP_DIR/test_monitor_event_loop"
+
 # P1: exact zygote host matching is shared by monitor and regression tests.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_zygote_targets.c" -o "$TMP_DIR/test_zygote_targets"
 "$TMP_DIR/test_zygote_targets"
