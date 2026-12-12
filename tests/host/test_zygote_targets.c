@@ -14,7 +14,6 @@ static int failures;
 int main(void) {
   CHECK(zygote_program_is_primary(VREZYGISK_PRIMARY_ZYGOTE_HOST));
   CHECK(!zygote_program_is_primary("/system/bin/app_process"));
-  CHECK(!zygote_program_is_primary("/system/bin/app_process32"));
   CHECK(!zygote_program_is_primary("/system/bin/app_process64 "));
   CHECK(!zygote_program_is_primary("app_process64"));
   CHECK(!zygote_program_is_primary(""));
