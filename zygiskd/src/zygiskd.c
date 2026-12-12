@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <stddef.h>
 #include <sys/time.h>
 #include <pthread.h>
 #include <sys/wait.h>
@@ -63,6 +64,14 @@ struct rzd_info_payload {
   uint32_t modules_count;
   char data[0];
 } __attribute__((packed));
+
+/* Controller datagrams are packed fixed-width records; pin their wire layout. */
+typedef char rzd_msg_header_wire_layout[
+  (sizeof(struct rzd_msg_header) == 5 &&
+   offsetof(struct rzd_msg_header, data) == 5) ? 1 : -1];
+typedef char rzd_info_payload_wire_layout[
+  (sizeof(struct rzd_info_payload) == LONGEST_ROOT_IMPL_NAME + sizeof(uint32_t) &&
+   offsetof(struct rzd_info_payload, data) == LONGEST_ROOT_IMPL_NAME + sizeof(uint32_t)) ? 1 : -1];
 
 #define PATH_MODULES_DIR "/data/adb/modules"
 #define TMP_PATH "/data/adb/rezygisk"
