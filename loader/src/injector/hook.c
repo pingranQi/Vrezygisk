@@ -210,7 +210,7 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
            by caching the pid in fork_pre function and only performing fork if the pid
            is non-0, or in other words, if we (libzygisk.so) already forked.
 */
-static void sync_art_pages(void);
+static bool sync_art_pages(void);
 DCL_HOOK_FUNC(int, fork) {
   if (g_ctx && g_ctx->pid >= 0) return g_ctx->pid;
 
