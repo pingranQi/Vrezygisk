@@ -19,6 +19,12 @@ jobs:
           submodules: "recursive"
           fetch-depth: 0
 
+      - name: Host memory regression tests
+        run: sh tests/host/run.sh
+
+      - name: Verify daemon protocol definitions
+        run: python3 tools/check_protocol.py
+
       - name: Setup signing keys
         env:
           private_key: ${{ secrets.ORG_PRIVATE_KEY }}
