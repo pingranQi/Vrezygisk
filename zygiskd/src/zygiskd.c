@@ -26,6 +26,24 @@ struct Context {
   size_t len;
 };
 
+/* Grow geometrically to avoid one realloc per discovered module. */
+static bool reserve_module_slot(struct Context *context, size_t *capacity) {
+  if (context->len < *capacity) return true;
+
+  size_t next = *capacity ? *capacity * 2 : 8;
+  if (next < *capacity || next > (size_t)-1 / sizeof(struct Module)) {
+    errno = ENOMEM;
+    return false;
+  }
+
+  struct Module *modules = realloc(context->modules, next * sizeof(struct Module));
+  if (!modules) return false;
+
+  context->modules = modules;
+  *capacity = next;
+  return true;
+}
+
 struct rzd_msg_header {
   uint8_t cmd;
   uint32_t len;
@@ -62,6 +80,7 @@ struct rzd_info_payload {
 static void load_modules(struct Context *restrict context) {
   context->len = 0;
   context->modules = NULL;
+  size_t capacity = 0;
 
   DIR *dir = opendir(PATH_MODULES_DIR);
   if (dir == NULL) {
@@ -95,9 +114,8 @@ static void load_modules(struct Context *restrict context) {
       continue;
     }
 
-    struct Module *tmp_modules = realloc(context->modules, (context->len + 1) * sizeof(struct Module));
-    if (tmp_modules == NULL) {
-      LOGE("Failed reallocating memory for modules.");
+    if (!reserve_module_slot(context, &capacity)) {
+      LOGE("Failed allocating memory for modules.");
 
       close(lib_fd);
 
@@ -110,12 +128,12 @@ static void load_modules(struct Context *restrict context) {
       free(context->modules);
       context->modules = NULL;
       context->len = 0;
+      capacity = 0;
 
       closedir(dir);
 
       return;
     }
-    context->modules = tmp_modules;
 
     context->modules[context->len].name = strdup(name);
     if (context->modules[context->len].name == NULL) {
@@ -132,6 +150,7 @@ static void load_modules(struct Context *restrict context) {
       free(context->modules);
       context->modules = NULL;
       context->len = 0;
+      capacity = 0;
 
       closedir(dir);
 
@@ -157,13 +176,10 @@ static void load_modules(struct Context *restrict context) {
     if (lib_fd == -1) {
       LOGE("Failed opening built-in Treat Wheel plugin: %s", strerror(errno));
     } else {
-      struct Module *tmp_modules =
-          realloc(context->modules, (context->len + 1) * sizeof(struct Module));
-      if (tmp_modules == NULL) {
+      if (!reserve_module_slot(context, &capacity)) {
         LOGE("Failed allocating module slot for built-in Treat Wheel");
         close(lib_fd);
       } else {
-        context->modules = tmp_modules;
         char *internal_name = strdup("rezygisk");
         if (internal_name == NULL) {
           LOGE("Failed allocating built-in Treat Wheel module name");
