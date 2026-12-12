@@ -14,7 +14,7 @@ jobs:
         root_impl: [ksu, apatch]
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           submodules: "recursive"
           fetch-depth: 0
@@ -78,7 +78,7 @@ jobs:
           ls -lh build/${{ matrix.root_impl }}/out/*.zip
 
       - name: Upload release
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ReZygisk-${{ matrix.root_impl }}-release
           path: "build/${{ matrix.root_impl }}/out/*-release.zip"
@@ -86,7 +86,7 @@ jobs:
           archive: false
 
       - name: Upload debug
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ReZygisk-${{ matrix.root_impl }}-debug
           path: "build/${{ matrix.root_impl }}/out/*-debug.zip"
