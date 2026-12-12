@@ -90,13 +90,8 @@ static void test_elf_lookup(void) {
                             "missing", vexcore_elf_hash("missing"), &stype) == 0);
 }
 
-static void test_got_offset(bool use_rela) {
-  char path[] = "/tmp/vexcore_got_test_XXXXXX";
-  int fd = mkstemp(path);
-  assert(fd >= 0);
-
-  uint8_t img[4096];
-  memset(img, 0, sizeof(img));
+static void build_elf_fixture(uint8_t img[4096], bool use_rela) {
+  memset(img, 0, 4096);
 
   const uint64_t base_vaddr = 0x10000;
   const uint64_t dyn_off = 0x200;
@@ -117,8 +112,8 @@ static void test_got_offset(bool use_rela) {
   phdrs[0].p_type = PT_LOAD;
   phdrs[0].p_offset = 0;
   phdrs[0].p_vaddr = base_vaddr;
-  phdrs[0].p_filesz = sizeof(img);
-  phdrs[0].p_memsz = sizeof(img);
+  phdrs[0].p_filesz = 4096;
+  phdrs[0].p_memsz = 4096;
 
   phdrs[1].p_type = PT_DYNAMIC;
   phdrs[1].p_offset = dyn_off;
@@ -136,7 +131,6 @@ static void test_got_offset(bool use_rela) {
   Elf64_Sym *syms = (Elf64_Sym *)(img + sym_off);
   syms[1].st_name = 1;
   syms[2].st_name = 7;
-
   memcpy(img + str_off, "\0other\0__libc_init\0", 19);
 
   if (use_rela) {
@@ -152,18 +146,76 @@ static void test_got_offset(bool use_rela) {
     rel[1].r_offset = 0x12008;
     rel[1].r_info = ELF64_R_INFO(2, R_AARCH64_JUMP_SLOT);
   }
+}
 
-  ssize_t written = write(fd, img, sizeof(img));
-  assert(written == (ssize_t)sizeof(img));
+static void write_fixture(int fd, const uint8_t img[4096]) {
+  assert(lseek(fd, 0, SEEK_SET) == 0);
+  assert(ftruncate(fd, 0) == 0);
+  assert(write(fd, img, 4096) == 4096);
+}
+
+static void test_got_offset(bool use_rela) {
+  char path[] = "/tmp/vexcore_got_test_XXXXXX";
+  int fd = mkstemp(path);
+  assert(fd >= 0);
+
+  uint8_t img[4096];
+  build_elf_fixture(img, use_rela);
+  write_fixture(fd, img);
   close(fd);
 
   uint64_t bias = 0, got_off = 0;
   assert(vexcore_got_offset(path, "__libc_init", &bias, &got_off));
-  assert(bias == base_vaddr);
+  assert(bias == 0x10000);
   assert(got_off == 0x12008);
-
   assert(!vexcore_got_offset(path, "nonexistent", &bias, &got_off));
 
+  unlink(path);
+}
+
+static void test_got_rejects_malformed_inputs(void) {
+  char path[] = "/tmp/vexcore_bad_XXXXXX";
+  int fd = mkstemp(path);
+  assert(fd >= 0);
+
+  uint8_t img[4096];
+  uint64_t bias = 0, got_off = 0;
+
+  build_elf_fixture(img, true);
+  ((Elf64_Ehdr *)img)->e_phoff = UINT64_MAX - 8;
+  write_fixture(fd, img);
+  assert(!vexcore_got_offset(path, "__libc_init", &bias, &got_off));
+
+  build_elf_fixture(img, true);
+  ((Elf64_Ehdr *)img)->e_phentsize = 0;
+  write_fixture(fd, img);
+  assert(!vexcore_got_offset(path, "__libc_init", &bias, &got_off));
+
+  build_elf_fixture(img, true);
+  ((Elf64_Phdr *)(img + sizeof(Elf64_Ehdr)))[1].p_filesz =
+      5 * sizeof(Elf64_Dyn); /* no DT_NULL in the declared dynamic table */
+  write_fixture(fd, img);
+  assert(!vexcore_got_offset(path, "__libc_init", &bias, &got_off));
+
+  build_elf_fixture(img, true);
+  ((Elf64_Phdr *)(img + sizeof(Elf64_Ehdr)))[1].p_filesz =
+      5 * sizeof(Elf64_Dyn) + 1; /* partial Elf64_Dyn record */
+  write_fixture(fd, img);
+  assert(!vexcore_got_offset(path, "__libc_init", &bias, &got_off));
+
+  build_elf_fixture(img, true);
+  ((Elf64_Dyn *)(img + 0x200))[4].d_un.d_val += 1; /* partial RELA record */
+  write_fixture(fd, img);
+  assert(!vexcore_got_offset(path, "__libc_init", &bias, &got_off));
+
+  build_elf_fixture(img, true);
+  ((Elf64_Dyn *)(img + 0x200))[1].d_un.d_ptr = 0x10000 + 4084;
+  ((Elf64_Sym *)(img + 0x400))[2].st_name = 1;
+  memcpy(img + 4085, "__libc_init", 11); /* exact EOF: missing NUL terminator */
+  write_fixture(fd, img);
+  assert(!vexcore_got_offset(path, "__libc_init", &bias, &got_off));
+
+  close(fd);
   unlink(path);
 }
 
@@ -173,6 +225,7 @@ int main(void) {
   test_elf_lookup();
   test_got_offset(true);
   test_got_offset(false);
+  test_got_rejects_malformed_inputs();
   printf("test_vexcore: all tests passed\n");
   return 0;
 }

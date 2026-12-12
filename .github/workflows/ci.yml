@@ -2,7 +2,7 @@ name: Untrusted CI
 
 on:
   push:
-    branches: [ feature/advanced-memory-runtime, feature/treat-wheel-port, integration/nya-yuki-reference-port ]
+    branches: [ feature/advanced-memory-runtime, feature/treat-wheel-port, integration/nya-yuki-reference-port, integration/vexzygisk-pr56-selective-port ]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -23,6 +23,9 @@ jobs:
 
       - name: Host memory regression tests
         run: sh tests/host/run.sh
+
+      - name: Verify daemon protocol definitions
+        run: python3 tools/check_protocol.py
 
       - name: Setup NDK_PATH
         run: |
@@ -67,6 +70,9 @@ jobs:
         run: |
           du -h build/${{ matrix.root_impl }}/out/*.zip
           ls -lh build/${{ matrix.root_impl }}/out/*.zip
+
+      - name: Enforce archive size budget
+        run: python3 tools/ci_size_budget.py build/${{ matrix.root_impl }}/out/*-release.zip build/${{ matrix.root_impl }}/out/*-debug.zip
 
       - name: Upload release
         uses: actions/upload-artifact@v7

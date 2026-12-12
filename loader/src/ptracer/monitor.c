@@ -19,6 +19,9 @@
 #include "utils.h"
 
 #include "monitor.h"
+#include "monitor_event_loop.h"
+#include "monitor_state.h"
+#include "zygote_targets.h"
 
 #define SOCKET_NAME "init_monitor"
 
@@ -78,13 +81,6 @@ struct environment_information {
 static struct environment_information environment_information64;
 static struct environment_information environment_information32;
 
-enum ptracer_tracing_state {
-  TRACING,
-  STOPPING,
-  STOPPED,
-  EXITING
-};
-
 enum ptracer_tracing_state tracing_state = TRACING;
 
 struct rezygiskd_status {
@@ -113,72 +109,43 @@ struct rezygiskd_status status32 = {
   .daemon_error_info = NULL
 };
 
-int monitor_epoll_fd;
-bool monitor_events_running = true;
-typedef void (*monitor_event_callback_t)();
+static struct monitor_event_loop monitor_events = {
+  .epoll_fd = -1,
+  .wake_fd = -1
+};
 
-bool monitor_events_init() {
-  monitor_epoll_fd = epoll_create(1);
-  if (monitor_epoll_fd == -1) {
-    PLOGE("epoll_create");
-
+static bool monitor_events_init(void) {
+  if (monitor_event_loop_init(&monitor_events) == -1) {
+    PLOGE("monitor_event_loop_init");
     return false;
   }
-
   return true;
 }
 
-bool monitor_events_register_event(monitor_event_callback_t event_cb, int fd, uint32_t events) {
-  struct epoll_event ev = {
-    .data.ptr = (void *)event_cb,
-    .events = events
-  };
-
-  if (epoll_ctl(monitor_epoll_fd, EPOLL_CTL_ADD, fd, &ev) == -1) {
-    PLOGE("epoll_ctl");
-
+static bool monitor_events_register_event(monitor_event_callback_t callback,
+                                          int fd, uint32_t events) {
+  if (monitor_event_loop_register(&monitor_events, callback, fd, events) == -1) {
+    PLOGE("monitor_event_loop_register fd=%d", fd);
     return false;
   }
-
   return true;
 }
 
-void monitor_events_stop() {
-  monitor_events_running = false;
+static void monitor_events_stop(void) {
+  monitor_event_loop_stop(&monitor_events);
 }
 
-void monitor_events_loop() {
-  struct epoll_event events[2];
-  while (monitor_events_running) {
-    int nfds = epoll_wait(monitor_epoll_fd, events, 2, -1);
-    if (nfds == -1 && errno != EINTR) {
-      PLOGE("epoll_wait");
-
-      monitor_events_running = false;
-
-      break;
-    }
-
-    for (int i = 0; i < nfds; i++) {
-      if (events[i].events & (EPOLLERR | EPOLLHUP)) {
-        LOGE("Failed event on fd %d: %s", ((struct epoll_event *)&events[i])->data.fd, strerror(errno));
-
-        monitor_events_running = false;
-
-        break;
-      }
-
-      ((monitor_event_callback_t)events[i].data.ptr)();
-
-      if (!monitor_events_running) break;
-    }
-  }
-
-  if (monitor_epoll_fd >= 0) close(monitor_epoll_fd);
-  monitor_epoll_fd = -1;
+static void monitor_events_destroy(void) {
+  monitor_event_loop_destroy(&monitor_events);
 }
 
-int monitor_sock_fd;
+static void monitor_events_loop(void) {
+  if (monitor_event_loop_run(&monitor_events) == -1)
+    PLOGE("monitor_event_loop_run");
+  monitor_events_destroy();
+}
+
+static int monitor_sock_fd = -1;
 
 bool rezygiskd_listener_init() {
   monitor_sock_fd = socket(PF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
@@ -197,8 +164,11 @@ bool rezygiskd_listener_init() {
 
   socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
+    int saved_errno = errno;
     PLOGE("bind socket");
-
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
+    errno = saved_errno;
     return false;
   }
 
@@ -278,13 +248,13 @@ void rezygiskd_listener_callback() {
         if (tracing_state == STOPPING) {
           LOGI("Continue tracing init");
 
-          tracing_state = TRACING;
+          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
         } else if (tracing_state == STOPPED) {
           LOGI("Start tracing init");
 
           ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK);
 
-          tracing_state = TRACING;
+          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
         }
 
         update_status(NULL);
@@ -295,7 +265,7 @@ void rezygiskd_listener_callback() {
         if (tracing_state == TRACING) {
           LOGI("Stop tracing requested");
 
-          tracing_state = STOPPING;
+          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
           monitor_stop_reason = "user requested";
 
           ptrace(PTRACE_INTERRUPT, 1, 0, 0);
@@ -307,7 +277,7 @@ void rezygiskd_listener_callback() {
       case EXIT: {
         LOGI("Prepare for exit ...");
 
-        tracing_state = EXITING;
+        tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_EXIT);
         monitor_stop_reason = "user requested";
 
         update_status(NULL);
@@ -541,21 +511,19 @@ static bool ensure_daemon_created(bool is_64bit) {
     continue;                                                     \
   }
 
-#define APP_PROCESS_64 "/system/bin/app_process64"
-
 #define PRE_INJECT_64                                                   \
-  if (strcmp(program, APP_PROCESS_64) == 0) {                            \
+  if (zygote_program_is_primary(program)) {                            \
     tracer = "./bin/zygisk-ptrace64";                                    \
     if (should_stop_inject64()) {                                        \
       LOGW("64-bit Zygote restarted too many times, stop injecting");    \
-      tracing_state = STOPPING;                                          \
+      tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
       monitor_stop_reason = "64-bit Zygote crashed";                     \
       ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
       break;                                                             \
     }                                                                     \
     if (!ensure_daemon_created(true)) {                                  \
       LOGW("ReZygiskd 64-bit not running, stop injecting");              \
-      tracing_state = STOPPING;                                          \
+      tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
       monitor_stop_reason = "ReZygiskd not running";                     \
       ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
       break;                                                             \
@@ -615,7 +583,7 @@ static void respawn_stale_zygote(void) {
 
     char program[PATH_MAX];
     if (get_program(pid, program, sizeof(program)) == -1) continue;
-    if (strcmp(program, APP_PROCESS_64) != 0) continue;
+    if (!zygote_program_is_primary(program)) continue;
     if (!is_arm64_process(pid)) continue;
 
     if (stale_zygote == 0 || pid < stale_zygote) stale_zygote = pid;
@@ -628,7 +596,7 @@ static void respawn_stale_zygote(void) {
   char program[PATH_MAX];
   if (monitor_parent_pid(stale_zygote) != 1 ||
       get_program(stale_zygote, program, sizeof(program)) == -1 ||
-      strcmp(program, APP_PROCESS_64) != 0 ||
+      !zygote_program_is_primary(program) ||
       !is_arm64_process(stale_zygote)) {
     LOGW("late-load zygote candidate %d changed during scan; not restarting", stale_zygote);
     return;
@@ -729,7 +697,7 @@ void sigchld_listener_callback() {
         } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) && tracing_state == STOPPING) {
           if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) PLOGE("failed to detach init");
 
-          tracing_state = STOPPED;
+          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
 
           LOGI("Stopped tracing init");
 
@@ -844,7 +812,7 @@ void sigchld_listener_callback() {
                   LOGI("exec tracer command: %s trace %s", tracer, pid_str);
 
                   /* INFO: Only restart companions if it's not the first time */
-                  if (strcmp(program, APP_PROCESS_64) == 0 && count_zygote64 > 1) {
+                  if (zygote_program_is_primary(program) && count_zygote64 > 1) {
                     execl(tracer, basename(tracer), "trace", pid_str, "--restart", NULL);
                   } else {
                     execl(tracer, basename(tracer), "trace", pid_str, NULL);
@@ -1137,28 +1105,35 @@ void init_monitor() {
    * pre-existing zygote after init tracing is active. */
   respawn_stale_zygote();
 
-  monitor_events_init();
+  if (!monitor_events_init()) exit(1);
 
   if (!rezygiskd_listener_init()) {
     LOGE("failed to create socket");
-
-    close(monitor_epoll_fd);
-
+    monitor_events_destroy();
     exit(1);
   }
 
-  monitor_events_register_event(rezygiskd_listener_callback, monitor_sock_fd, EPOLLIN | EPOLLET);
+  if (!monitor_events_register_event(rezygiskd_listener_callback,
+                                     monitor_sock_fd, EPOLLIN | EPOLLET)) {
+    rezygiskd_listener_stop();
+    monitor_events_destroy();
+    exit(1);
+  }
 
   if (sigchld_listener_init() == false) {
     LOGE("failed to create signalfd");
-
     rezygiskd_listener_stop();
-    close(monitor_epoll_fd);
-
+    monitor_events_destroy();
     exit(1);
   }
 
-  monitor_events_register_event(sigchld_listener_callback, sigchld_signal_fd, EPOLLIN | EPOLLET);
+  if (!monitor_events_register_event(sigchld_listener_callback,
+                                     sigchld_signal_fd, EPOLLIN | EPOLLET)) {
+    rezygiskd_listener_stop();
+    sigchld_listener_stop();
+    monitor_events_destroy();
+    exit(1);
+  }
 
   monitor_events_loop();
 
