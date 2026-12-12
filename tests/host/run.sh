@@ -9,6 +9,13 @@ trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 CC_BIN=${CC:-cc}
 CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer"
 
+build_and_run() {
+  name=$1
+  shift
+  "$CC_BIN" $CFLAGS "$@" -o "$TMP_DIR/$name"
+  "$TMP_DIR/$name"
+}
+
 # P0: length-prefixed daemon IPC strings reject oversized and truncated frames.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/tests/host" -I"$ROOT_DIR/loader/src/include" \
   "$ROOT_DIR/loader/src/common/socket_utils.c" \
@@ -46,13 +53,6 @@ fi
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
   "$ROOT_DIR/tests/host/test_mountinfo_parser.c" -o "$TMP_DIR/test_mountinfo_parser"
 "$TMP_DIR/test_mountinfo_parser"
-
-build_and_run() {
-  name=$1
-  shift
-  "$CC_BIN" $CFLAGS "$@" -o "$TMP_DIR/$name"
-  "$TMP_DIR/$name"
-}
 
 if "$CC_BIN" $CFLAGS -fsanitize=address,undefined \
   "$ROOT_DIR/loader/src/injector/alloc.c" \
