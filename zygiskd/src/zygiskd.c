@@ -45,18 +45,10 @@ struct rzd_info_payload {
 #define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
 #define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
 
-#ifdef __aarch64__
-  #define ARCH_STR "arm64-v8a"
-#elif __arm__
-  #define ARCH_STR "armeabi-v7a"
-#elif __x86_64__
-  #define ARCH_STR "x86_64"
-#elif __i386__
-  #define ARCH_STR "x86"
-#else
-  #error "Unsupported architecture"
-  #define ARCH_STR "unknown"
+#if !defined(__aarch64__)
+  #error "ReZygiskd is built for AArch64 only"
 #endif
+#define ARCH_STR "arm64-v8a"
 
 /* WARNING: Dynamic memory based */
 static void load_modules(struct Context *restrict context) {
