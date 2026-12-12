@@ -84,6 +84,8 @@ def main() -> int:
     daemon = (root / "zygiskd/src/constants.h").read_text(encoding="utf-8")
     loader = (root / "loader/src/include/daemon.h").read_text(encoding="utf-8")
     module = (root / "loader/src/injector/module.h").read_text(encoding="utf-8")
+    loader_socket = (root / "loader/src/common/socket_utils.c").read_text(encoding="utf-8")
+    daemon_utils = (root / "zygiskd/src/utils.c").read_text(encoding="utf-8")
 
     checks = (
         ("IPC actions", enum_values(daemon, "DaemonSocketAction"),
@@ -94,7 +96,15 @@ def main() -> int:
         ("Mount namespace states", enum_values(daemon, "MountNamespaceState"),
          enum_values(loader, "mount_namespace_state")),
     )
-    passed = all(compare(*check) for check in checks)
+    abi_checks = (
+        ("loader LP64 size_t assertion", "_Static_assert(sizeof(size_t) == sizeof(uint64_t)" in loader_socket),
+        ("daemon LP64 size_t assertion", "_Static_assert(sizeof(size_t) == sizeof(uint64_t)" in daemon_utils),
+    )
+    for label, ok in abi_checks:
+        if not ok:
+            print(f"{label} missing")
+
+    passed = all(compare(*check) for check in checks) and all(ok for _, ok in abi_checks)
     if not passed:
         return 1
 
