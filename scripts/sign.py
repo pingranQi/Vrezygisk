@@ -38,36 +38,19 @@ def file_sign_data(name: str, filepath: str) -> bytes:
   return bytes(data)
 
 
-def sign_machikado(module_dir: str, sig_name: str, abi: str, is_64bit: bool, private_key_bytes: bytes, public_key_bytes: bytes):
-  """Sign a machikado file for a specific architecture."""
+def sign_machikado(module_dir: str, private_key_bytes: bytes, public_key_bytes: bytes):
+  """Sign the single ARM64 machikado file."""
 
   root = Path(module_dir)
-  arch_suffix = "64" if is_64bit else "32"
-  path_suffix = "lib64" if is_64bit else "lib"
-
-  # INFO: Create the list by sorting them based on their virtual/relative path,
-  #         and use their virtual/relative path as the name in the signature.
   entries = []
-
-  # INFO: The files where virtual = real
   for fname in ["module.prop", "rezygisk.sh", "sepolicy.rule", "post-fs-data.sh", "service.sh", "uninstall.sh"]:
     vpath = root / fname
     entries.append((str(vpath), fname, str(vpath)))
 
-  # INFO: lib(64)/libzygisk.so -> lib/{abi}/libzygisk.so
-  vpath = root / path_suffix / "libzygisk.so"
-  rpath = root / "lib" / abi / "libzygisk.so"
-  entries.append((str(vpath), "libzygisk.so", str(rpath)))
-
-  # INFO: bin/zygisk-ptrace{32|64} -> lib/{abi}/libzygisk_ptrace.so
-  vpath = root / "bin" / f"zygisk-ptrace{arch_suffix}"
-  rpath = root / "lib" / abi / "libzygisk_ptrace.so"
-  entries.append((str(vpath), f"zygisk-ptrace{arch_suffix}", str(rpath)))
-
-  # INFO: bin/zygiskd{32|64} -> bin/{abi}/zygiskd
-  vpath = root / "bin" / f"zygiskd{arch_suffix}"
-  rpath = root / "bin" / abi / "zygiskd"
-  entries.append((str(vpath), f"zygiskd{arch_suffix}", str(rpath)))
+  # Installed ARM64 paths mapped to the archive's arm64-v8a staging paths.
+  entries.append((str(root / "lib64" / "libzygisk.so"), "libzygisk.so", str(root / "lib" / "arm64-v8a" / "libzygisk.so")))
+  entries.append((str(root / "bin" / "zygisk-ptrace64"), "zygisk-ptrace64", str(root / "lib" / "arm64-v8a" / "libzygisk_ptrace.so")))
+  entries.append((str(root / "bin" / "zygiskd64"), "zygiskd64", str(root / "bin" / "arm64-v8a" / "zygiskd")))
 
   # INFO: Sort by virtual path
   entries.sort(key=lambda e: e[0].replace("\\", "/"))
@@ -176,7 +159,7 @@ def main():
   print("=== Guards the peace of Machikado ===")
 
   # INFO: Sign the single ARM64 machikado artifact
-  sign_machikado(module_dir, "machikado.arm64", "arm64-v8a", True, private_key_bytes, public_key_bytes)
+  sign_machikado(module_dir, private_key_bytes, public_key_bytes)
 
   # INFO: Compute SHA256 hashes for all files (including machikado)
   compute_sha256_hashes(module_dir)
