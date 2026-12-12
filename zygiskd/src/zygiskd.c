@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <pthread.h>
 #include <sys/wait.h>
 
 #include <linux/limits.h>
@@ -25,7 +26,12 @@ struct Module {
 struct Context {
   struct Module *modules;
   size_t len;
+  pthread_mutex_t companion_lock;
+  pthread_cond_t companion_idle;
+  size_t active_companion_workers;
 };
+
+#define MAX_COMPANION_WORKERS 32u
 
 /* Grow geometrically to avoid one realloc per discovered module. */
 static bool reserve_module_slot(struct Context *context, size_t *capacity) {
@@ -394,6 +400,64 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
   exit(0);
 }
 
+struct CompanionRequest {
+  struct Context *context;
+  char **argv;
+  size_t index;
+  int client_fd;
+};
+
+static void *companion_request_worker(void *opaque) {
+  struct CompanionRequest *request = opaque;
+  struct Context *context = request->context;
+  int client_fd = request->client_fd;
+
+  pthread_mutex_lock(&context->companion_lock);
+  if (request->index >= context->len) {
+    LOGE("Invalid module index: %zu", request->index);
+    write_uint8_t(client_fd, 0);
+  } else {
+    struct Module *module = &context->modules[request->index];
+    if (module->companion >= 0 && !check_unix_socket(module->companion, false)) {
+      LOGE("Companion for module \"%s\" crashed", module->name);
+      close(module->companion);
+      module->companion = -1;
+    }
+
+    /* -2 means no companion entry; only -1 is eligible for a retry. */
+    if (module->companion == -1) {
+      module->companion = spawn_companion(request->argv, module->name, module->lib_fd);
+      if (module->companion >= 0)
+        LOGI("Spawned companion for \"%s\": %d", module->name, module->companion);
+      else if (module->companion == -2)
+        LOGI("Module \"%s\" has no companion entry", module->name);
+      else
+        LOGE("Failed to spawn companion for \"%s\": %s", module->name, strerror(errno));
+    }
+
+    if (module->companion >= 0) {
+      if (write_fd(module->companion, client_fd) == -1) {
+        LOGE("Failed forwarding client fd to companion for \"%s\"", module->name);
+        write_uint8_t(client_fd, 0);
+        close(module->companion);
+        module->companion = -1;
+      }
+    } else {
+      write_uint8_t(client_fd, 0);
+    }
+  }
+  pthread_mutex_unlock(&context->companion_lock);
+
+  close(client_fd);
+  free(request);
+
+  pthread_mutex_lock(&context->companion_lock);
+  if (context->active_companion_workers > 0) context->active_companion_workers--;
+  pthread_cond_broadcast(&context->companion_idle);
+  pthread_mutex_unlock(&context->companion_lock);
+  return NULL;
+}
+
 /* WARNING: Dynamic memory based */
 void zygiskd_start(char *restrict argv[]) {
   /* INFO: When implementation is None or Multiple, it won't set the values
@@ -479,6 +543,15 @@ void zygiskd_start(char *restrict argv[]) {
   struct sigaction sa = { .sa_handler = SIG_IGN };
   sigaction(SIGPIPE, &sa, NULL);
 
+  if (pthread_mutex_init(&context.companion_lock, NULL) != 0 ||
+      pthread_cond_init(&context.companion_idle, NULL) != 0) {
+    LOGE("Failed to initialize companion worker synchronization");
+    close(socket_fd);
+    free_modules(&context);
+    root_impl_cleanup();
+    return;
+  }
+
   bool first_process = true;
   while (1) {
     int client_fd = accept(socket_fd, NULL, NULL);
@@ -513,13 +586,13 @@ void zygiskd_start(char *restrict argv[]) {
         break;
       }
       case ZygoteRestart: {
+        pthread_mutex_lock(&context.companion_lock);
         for (size_t i = 0; i < context.len; i++) {
           if (context.modules[i].companion <= -1) continue;
-
           close(context.modules[i].companion);
           context.modules[i].companion = -1;
         }
-
+        pthread_mutex_unlock(&context.companion_lock);
         break;
       }
       case GetProcessFlags: {
@@ -652,63 +725,44 @@ void zygiskd_start(char *restrict argv[]) {
         ssize_t ret = read_size_t(client_fd, &index);
         ASSURE_SIZE_READ("RequestCompanionSocket", "index", ret, sizeof(index), break);
 
-        if (index >= context.len) {
-          LOGE("Invalid module index: %zu", index);
-
-          ret = write_uint8_t(client_fd, 0);
-          ASSURE_SIZE_WRITE("RequestCompanionSocket", "response", ret, sizeof(uint8_t), break);
-
+        struct CompanionRequest *request = malloc(sizeof(*request));
+        if (!request) {
+          LOGE("Failed allocating companion request");
+          write_uint8_t(client_fd, 0);
           break;
         }
 
-        struct Module *module = &context.modules[index];
-        if (module->companion >= 0) {
-          if (!check_unix_socket(module->companion, false)) {
-            LOGE(" - Companion for module \"%s\" crashed", module->name);
-
-            close(module->companion);
-            module->companion = -1;
-          }
+        pthread_mutex_lock(&context.companion_lock);
+        bool at_capacity = context.active_companion_workers >= MAX_COMPANION_WORKERS;
+        if (!at_capacity) context.active_companion_workers++;
+        pthread_mutex_unlock(&context.companion_lock);
+        if (at_capacity) {
+          LOGW("Companion request worker limit reached");
+          free(request);
+          write_uint8_t(client_fd, 0);
+          break;
         }
 
-        /* -2 means the module has no companion entry; do not retry it. */
-        if (module->companion == -1) {
-          module->companion = spawn_companion(argv, module->name, module->lib_fd);
-
-          if (module->companion >= 0) {
-            LOGI(" - Spawned companion for \"%s\": %d", module->name, module->companion);
-          } else if (module->companion == -2) {
-            LOGE(" - No companion spawned for \"%s\" because it has no entry.", module->name);
-          } else {
-            LOGE(" - Failed to spawn companion for \"%s\": %s", module->name, strerror(errno));
-          }
+        *request = (struct CompanionRequest) {
+          .context = &context,
+          .argv = argv,
+          .index = index,
+          .client_fd = client_fd
+        };
+        pthread_t worker;
+        int thread_error = pthread_create(&worker, NULL, companion_request_worker, request);
+        if (thread_error != 0) {
+          LOGE("Failed creating companion request worker: %s", strerror(thread_error));
+          free(request);
+          pthread_mutex_lock(&context.companion_lock);
+          context.active_companion_workers--;
+          pthread_cond_broadcast(&context.companion_idle);
+          pthread_mutex_unlock(&context.companion_lock);
+          write_uint8_t(client_fd, 0);
+          break;
         }
-
-        /*
-          INFO: Companion already exists or was created. In any way,
-                 it should be in the while loop to receive fds now,
-                 so just sending the file descriptor of the client is
-                 safe.
-        */
-        if (module->companion >= 0) {
-          LOGI(" - Sending companion fd socket of module \"%s\"", module->name);
-
-          if (write_fd(module->companion, client_fd) == -1) {
-            LOGE(" - Failed to send companion fd socket of module \"%s\"", module->name);
-
-            ret = write_uint8_t(client_fd, 0);
-            ASSURE_SIZE_WRITE("RequestCompanionSocket", "response", ret, sizeof(uint8_t), break);
-
-            close(module->companion);
-            module->companion = -1;
-          }
-        } else {
-          LOGE(" - Failed to spawn companion for module \"%s\"", module->name);
-
-          ret = write_uint8_t(client_fd, 0);
-          ASSURE_SIZE_WRITE("RequestCompanionSocket", "response", ret, sizeof(uint8_t), break);
-        }
-
+        pthread_detach(worker);
+        client_fd = -1; /* Worker owns the accepted socket from this point. */
         break;
       }
       case GetModuleDir: {
@@ -816,10 +870,16 @@ void zygiskd_start(char *restrict argv[]) {
       }
     }
 
-    close(client_fd);
+    if (client_fd >= 0) close(client_fd);
   }
 
   close(socket_fd);
+  pthread_mutex_lock(&context.companion_lock);
+  while (context.active_companion_workers != 0)
+    pthread_cond_wait(&context.companion_idle, &context.companion_lock);
+  pthread_mutex_unlock(&context.companion_lock);
+  pthread_cond_destroy(&context.companion_idle);
+  pthread_mutex_destroy(&context.companion_lock);
   free_modules(&context);
   root_impl_cleanup();
 }
