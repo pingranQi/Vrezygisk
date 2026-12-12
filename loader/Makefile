@@ -52,7 +52,9 @@ CSOLOADER_DIR = src/external/csoloader
 COMMON_INCLUDES = -Isrc/include
 INJECTOR_INCLUDES = -Isrc/include -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
 
-.PHONY: all arch clean
+.PHONY: all arch clean FORCE
+
+FORCE:
 
 all:
 	@for arch in $(ARCHS); do                                                                                  \
@@ -86,7 +88,7 @@ $(OBJ_DIR)/common/%.o: src/common/%.c
 	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
 		$(COMMON_INCLUDES) -fPIC -c $< -o $@
 
-src/injector/jni_hooks.h: src/injector/gen_jni_hooks.py
+src/injector/jni_hooks.h: FORCE src/injector/gen_jni_hooks.py
 	cd src/injector && python3 gen_jni_hooks.py
 
 $(OBJ_DIR)/injector/hook.o: src/injector/jni_hooks.h
