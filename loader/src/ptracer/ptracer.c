@@ -12,7 +12,7 @@
 #include <elf.h>
 #include <unistd.h>
 
-#define LOG_TAG "zygisk-injector" LP_SELECT("32", "64")
+#define LOG_TAG "zygisk-injector64"
 
 #include "misc.h"
 #include "utils.h"
@@ -131,13 +131,7 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
     0
   };
   remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 3);
-
-  bool injector_ok = false;
-  #if defined(__arm__)
-    injector_ok = (((uintptr_t)regs.REG_IP & ~1u) == ((uintptr_t)libc_return_addr & ~1u));
-  #else
-    injector_ok = ((uintptr_t)regs.REG_IP == (uintptr_t)libc_return_addr);
-  #endif
+  bool injector_ok = ((uintptr_t)regs.REG_IP == (uintptr_t)libc_return_addr);
 
   if (!injector_ok) {
     LOGE("injector entry faulted at %p", (void *)regs.REG_IP);
