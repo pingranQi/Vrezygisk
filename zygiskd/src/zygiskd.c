@@ -60,6 +60,59 @@ struct rzd_info_payload {
 #define TMP_PATH "/data/adb/rezygisk"
 #define CONTROLLER_SOCKET TMP_PATH "/init_monitor"
 #define PATH_CP_NAME TMP_PATH "/cp64.sock"
+
+/*
+ * Resolve module payloads relative to an already-open modules directory.
+ * O_NOFOLLOW prevents a module directory, zygisk directory, or payload symlink
+ * from redirecting the daemon outside the modules tree.
+ */
+static int open_module_library(int modules_fd, const char *name, bool check_disabled) {
+  int module_fd = openat(modules_fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (module_fd == -1) return -1;
+
+  if (check_disabled) {
+    struct stat disabled_stat;
+    if (fstatat(module_fd, "disable", &disabled_stat, AT_SYMLINK_NOFOLLOW) == 0) {
+      close(module_fd);
+      errno = ECANCELED;
+      return -2;
+    }
+    if (errno != ENOENT) {
+      int saved_errno = errno;
+      close(module_fd);
+      errno = saved_errno;
+      return -1;
+    }
+  }
+
+  int zygisk_fd = openat(module_fd, "zygisk",
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (zygisk_fd == -1) {
+    int saved_errno = errno;
+    close(module_fd);
+    errno = saved_errno;
+    return -1;
+  }
+
+  int lib_fd = openat(zygisk_fd, ARCH_STR ".so",
+                      O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  int saved_errno = errno;
+  close(zygisk_fd);
+  close(module_fd);
+  if (lib_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  struct stat lib_stat;
+  if (fstat(lib_fd, &lib_stat) == -1 || !S_ISREG(lib_stat.st_mode)) {
+    saved_errno = errno ? errno : EINVAL;
+    close(lib_fd);
+    errno = saved_errno;
+    return -1;
+  }
+  return lib_fd;
+}
 #define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
 #define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
 
@@ -91,26 +144,22 @@ static void load_modules(struct Context *restrict context) {
 
   LOGI("Loading modules for architecture: " ARCH_STR);
 
+  int modules_fd = dirfd(dir);
   struct dirent *entry;
   while ((entry = readdir(dir)) != NULL) {
-    if (entry->d_type != DT_DIR) continue; /* INFO: Only directories */
-    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, "rezygisk") == 0) continue;
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ||
+        strcmp(entry->d_name, "rezygisk") == 0) continue;
+
+    struct stat entry_stat;
+    if (fstatat(modules_fd, entry->d_name, &entry_stat, AT_SYMLINK_NOFOLLOW) == -1 ||
+        !S_ISDIR(entry_stat.st_mode)) continue;
 
     char *name = entry->d_name;
-    char so_path[PATH_MAX];
-    snprintf(so_path, PATH_MAX, "/data/adb/modules/%s/zygisk/" ARCH_STR ".so", name);
-
-    if (access(so_path, R_OK) == -1) continue;
-
-    char disabled[PATH_MAX];
-    snprintf(disabled, PATH_MAX, "/data/adb/modules/%s/disable", name);
-
-    if (access(disabled, F_OK) == 0) continue;
-
-    int lib_fd = open(so_path, O_RDONLY | O_CLOEXEC);
+    int lib_fd = open_module_library(modules_fd, name, true);
+    if (lib_fd == -2) continue; /* Disabled module; preserve disable-file semantics. */
     if (lib_fd == -1) {
-      LOGE("Failed loading module \"%s\"", name);
-
+      if (errno != ENOENT)
+        LOGW("Skipping module \"%s\": cannot safely open payload: %s", name, strerror(errno));
       continue;
     }
 
@@ -168,33 +217,28 @@ static void load_modules(struct Context *restrict context) {
    * Load the built-in Treat Wheel plugin last. Its namespace policy must run
    * after third-party module callbacks to retain deterministic precedence.
    */
-  char internal_so_path[PATH_MAX];
-  snprintf(internal_so_path, sizeof(internal_so_path),
-           PATH_MODULES_DIR "/rezygisk/zygisk/" ARCH_STR ".so");
-  if (access(internal_so_path, R_OK) == 0) {
-    int lib_fd = open(internal_so_path, O_RDONLY | O_CLOEXEC);
-    if (lib_fd == -1) {
-      LOGE("Failed opening built-in Treat Wheel plugin: %s", strerror(errno));
+  int internal_lib_fd = open_module_library(modules_fd, "rezygisk", false);
+  if (internal_lib_fd >= 0) {
+    if (!reserve_module_slot(context, &capacity)) {
+      LOGE("Failed allocating module slot for built-in Treat Wheel");
+      close(internal_lib_fd);
     } else {
-      if (!reserve_module_slot(context, &capacity)) {
-        LOGE("Failed allocating module slot for built-in Treat Wheel");
-        close(lib_fd);
+      char *internal_name = strdup("rezygisk");
+      if (internal_name == NULL) {
+        LOGE("Failed allocating built-in Treat Wheel module name");
+        close(internal_lib_fd);
       } else {
-        char *internal_name = strdup("rezygisk");
-        if (internal_name == NULL) {
-          LOGE("Failed allocating built-in Treat Wheel module name");
-          close(lib_fd);
-        } else {
-          context->modules[context->len] = (struct Module) {
-            .name = internal_name,
-            .lib_fd = lib_fd,
-            .companion = -1
-          };
-          context->len++;
-          LOGI("Loaded built-in Treat Wheel plugin");
-        }
+        context->modules[context->len] = (struct Module) {
+          .name = internal_name,
+          .lib_fd = internal_lib_fd,
+          .companion = -1
+        };
+        context->len++;
+        LOGI("Loaded built-in Treat Wheel plugin");
       }
     }
+  } else if (errno != ENOENT) {
+    LOGW("Skipping built-in Treat Wheel payload: %s", strerror(errno));
   }
 }
 
