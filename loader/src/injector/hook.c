@@ -1239,6 +1239,90 @@ static void rz_fork_post(struct zygisk_context *ctx __attribute__((unused))) {
   g_ctx = NULL;
 }
 
+/*
+ * Re-open daemon-advertised module paths component-by-component. Keep the
+ * final fd alive while CSOLoader reads /proc/self/fd/N, avoiding symlink
+ * traversal and path replacement between validation and ELF loading.
+ */
+static int open_module_payload(const char *path) {
+  static const char prefix[] = "/data/adb/modules/";
+  if (!path || strncmp(path, prefix, sizeof(prefix) - 1) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  const char *name = path + sizeof(prefix) - 1;
+  const char *suffix = strstr(name, "/zygisk/");
+  if (!suffix || suffix == name || strchr(suffix + sizeof("/zygisk/") - 1, '/')) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  size_t name_len = (size_t)(suffix - name);
+  if ((name_len == 1 && name[0] == '.') ||
+      (name_len == 2 && name[0] == '.' && name[1] == '.')) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  const char *filename = suffix + sizeof("/zygisk/") - 1;
+  size_t filename_len = strlen(filename);
+  if (filename_len <= 3 || strcmp(filename + filename_len - 3, ".so") != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  char module_name[NAME_MAX + 1];
+  if (name_len > NAME_MAX) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  memcpy(module_name, name, name_len);
+  module_name[name_len] = '\0';
+
+  int modules_fd = open("/data/adb/modules", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (modules_fd == -1) return -1;
+  int module_fd = openat(modules_fd, module_name,
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  int saved_errno = errno;
+  close(modules_fd);
+  if (module_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  int zygisk_fd = openat(module_fd, "zygisk",
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  saved_errno = errno;
+  close(module_fd);
+  if (zygisk_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  int payload_fd = openat(zygisk_fd, filename, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  saved_errno = errno;
+  close(zygisk_fd);
+  if (payload_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  struct stat st;
+  if (fstat(payload_fd, &st) == -1) {
+    saved_errno = errno;
+    close(payload_fd);
+    errno = saved_errno;
+    return -1;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(payload_fd);
+    errno = EINVAL;
+    return -1;
+  }
+  return payload_fd;
+}
+
 static bool load_modules_only(void) {
   struct zygisk_modules ms;
   if (!rezygiskd_read_modules(&ms)) {
@@ -1277,9 +1361,19 @@ static bool load_modules_only(void) {
 
   for (size_t i = 0; i < ms.modules_count; i++) {
     const char *lib_path = ms.modules[i];
+    int module_fd = open_module_payload(lib_path);
+    if (module_fd == -1) {
+      LOGE("Failed to safely open module [%s]: %s", lib_path, strerror(errno));
+      remove_modules[i] = true;
+      continue;
+    }
 
-    if (!csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path)) {
+    char fd_path[64];
+    int fd_path_len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", module_fd);
+    if (fd_path_len < 0 || (size_t)fd_path_len >= sizeof(fd_path) ||
+        !csoloader_load(&zygisk_modules[zygisk_module_length].lib, fd_path)) {
       LOGE("Failed to load module [%s]", lib_path);
+      close(module_fd);
 
       /* INFO: In case a module failed to load, update the list of available modules
            in ReZygiskd to avoid a mismatch between the loaded modules in ReZygisk
@@ -1292,15 +1386,14 @@ static bool load_modules_only(void) {
     }
 
     struct stat st;
-    if (stat(lib_path, &st) != 0) {
-      PLOGE("Failed to stat module [%s]", lib_path);
-
+    if (fstat(module_fd, &st) != 0) {
+      PLOGE("Failed to stat opened module [%s]", lib_path);
+      close(module_fd);
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
-
       remove_modules[i] = true;
-
       continue;
     }
+    close(module_fd);
 
     zygisk_modules[zygisk_module_length].dev = st.st_dev;
     zygisk_modules[zygisk_module_length].ino = st.st_ino;
