@@ -33,6 +33,12 @@ jobs:
             test -s module/public_key
           fi
 
+      - name: Host memory regression tests
+        run: sh tests/host/run.sh
+
+      - name: Verify daemon protocol definitions
+        run: python3 tools/check_protocol.py
+
       - name: Setup NDK_PATH
         run: |
           echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
@@ -52,6 +58,8 @@ jobs:
             listing=$(unzip -Z1 "$zipfile")
             grep -qx 'bin/arm64-v8a/zygiskd' <<< "$listing"
             grep -qx 'lib/arm64-v8a/libzygisk.so' <<< "$listing"
+            grep -qx 'zygisk/arm64-v8a.so' <<< "$listing"
+            grep -qx 'treat_wheel/state' <<< "$listing"
             ! grep -Eq '(^|/)armeabi-v7a/|(^|/)x86_64?/' <<< "$listing"
             if [ "${{ matrix.root_impl }}" = "ksu" ]; then
               grep -qx 'late-load.sh' <<< "$listing"
@@ -70,6 +78,9 @@ jobs:
         run: |
           du -h build/${{ matrix.root_impl }}/out/*.zip
           ls -lh build/${{ matrix.root_impl }}/out/*.zip
+
+      - name: Enforce archive size budget
+        run: python3 tools/ci_size_budget.py build/${{ matrix.root_impl }}/out/*-release.zip build/${{ matrix.root_impl }}/out/*-debug.zip
 
       - name: Upload release
         uses: actions/upload-artifact@v7
