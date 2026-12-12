@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdint.h>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -24,8 +25,9 @@
 #include "mountinfo_parser.h"
 
 /* Keep native-size IPC fields ABI-compatible with the arm64 loader. */
-_Static_assert(sizeof(size_t) == sizeof(uint64_t),
-               "daemon IPC requires 64-bit size_t on both peers");
+#if SIZE_MAX != UINT64_MAX
+#error "daemon IPC requires 64-bit size_t on both peers"
+#endif
 
 bool switch_mount_namespace(pid_t pid) {
   char path[PATH_MAX];
