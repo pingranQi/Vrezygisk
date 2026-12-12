@@ -10,8 +10,9 @@
 #include "socket_utils.h"
 
 /* The current native-size IPC fields are an LP64-only wire contract. */
-_Static_assert(sizeof(size_t) == sizeof(uint64_t),
-               "daemon IPC requires 64-bit size_t on both peers");
+#if SIZE_MAX != UINT64_MAX
+#error "daemon IPC requires 64-bit size_t on both peers"
+#endif
 
 /* TODO: Perhaps merge the write and read functions?
            Their signature and a single function changes. */
