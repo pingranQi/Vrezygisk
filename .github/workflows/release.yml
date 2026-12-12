@@ -84,7 +84,7 @@ jobs:
               }
               with open(filename, "w", encoding="utf-8") as f:
                   json.dump(payload, f, ensure_ascii=False, indent=2)
-                  f.write("\\n")
+                  f.write("\n")
           PY
 
       - name: Publish release assets
@@ -92,10 +92,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_VERSION" \\
-            build/ksu/out/ReZygisk-*-release.zip \\
-            build/apatch/out/ReZygisk-APatch-*-release.zip \\
-            --title "ReZygisk $RELEASE_VERSION" \\
+          gh release create "$RELEASE_VERSION" \
+            build/ksu/out/ReZygisk-*-release.zip \
+            build/apatch/out/ReZygisk-APatch-*-release.zip \
+            --title "ReZygisk $RELEASE_VERSION" \
             --generate-notes
 
       - name: Verify published release assets
