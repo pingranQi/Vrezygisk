@@ -81,7 +81,7 @@ struct environment_information {
 static struct environment_information environment_information64;
 static struct environment_information environment_information32;
 
-enum ptracer_tracing_state tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+enum ptracer_tracing_state tracing_state = TRACING;
 
 struct rezygiskd_status {
   bool supported;
