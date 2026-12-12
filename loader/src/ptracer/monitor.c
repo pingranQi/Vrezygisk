@@ -683,8 +683,10 @@ void sigchld_listener_callback() {
     int pid;
     while ((pid = waitpid(-1, &sigchld_status, __WALL | WNOHANG)) != 0) {
       if (pid == -1) {
+        if (errno == EINTR) continue;
         if (tracing_state == STOPPED && errno == ECHILD) break;
         PLOGE("waitpid");
+        break;
       }
 
       if (pid == 1) {

@@ -415,24 +415,23 @@ static bool get_mapping_prot(uintptr_t addr, int *prot) {
   return found;
 }
 
-static void stash_art_page(uintptr_t addr) {
+static bool stash_art_page(uintptr_t addr) {
   size_t pagesize = (size_t)getpagesize();
   uintptr_t page = addr & ~(pagesize - 1);
   int prot = 0;
   if (!get_mapping_prot(page, &prot) || !(prot & PROT_READ)) {
     LOGE("Cannot determine readable ART mapping protection for %p", (void *)page);
-    return;
+    return false;
   }
 
   for (size_t i = 0; i < jni_hook_list_count; i++) {
-    if (jni_hook_list[i].orig == page) return;
+    if (jni_hook_list[i].orig == page) return true;
   }
 
   struct jni_hook_entry *tmp_jni_hook_list = realloc(jni_hook_list, (jni_hook_list_count + 1) * sizeof(struct jni_hook_entry));
   if (!tmp_jni_hook_list) {
     LOGE("Failed to reallocate buffer for JNI hook list");
-
-    return;
+    return false;
   }
   jni_hook_list = tmp_jni_hook_list;
 
@@ -452,7 +451,6 @@ static void stash_art_page(uintptr_t addr) {
 
       if ((uintptr_t)base == hint) {
         backup = base;
-
         break;
       }
 
@@ -466,28 +464,30 @@ static void stash_art_page(uintptr_t addr) {
 
   if (backup == MAP_FAILED) {
     LOGE("Failed to allocate backup page for ART page at %p", (void *)page);
-
-    return;
+    return false;
   }
 
   if (mremap((void *)page, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, backup) == MAP_FAILED) {
     PLOGE("Failed to move ART page at %p to backup", (void *)page);
-
     munmap(backup, pagesize);
-
-    return;
+    return false;
   }
 
   if (mmap((void *)page, pagesize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
     PLOGE("Failed to map anonymous ART page at %p", (void *)page);
 
-    mremap(backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)page);
+    if (mremap(backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)page) == MAP_FAILED) {
+      PLOGE("CRITICAL: Failed to restore ART page at %p; preserving backup and aborting", (void *)page);
+      /* The backup is the only remaining copy of ART's page. Never unmap it. */
+      abort();
+    }
 
-    return;
+    return false;
   }
 
   memcpy((void *)page, backup, pagesize);
   jni_hook_list[jni_hook_list_count++] = (struct jni_hook_entry){ .orig = page, .backup = (uintptr_t)backup, .prot = prot };
+  return true;
 }
 
 static bool can_hook_jni = false;
@@ -539,7 +539,12 @@ void hook_jni_methods(JNIEnv *env, const char *clz, JNINativeMethod *methods, in
     }
 
     void *art_method = amethod_from_reflected_method(env, method);
-    stash_art_page((uintptr_t)art_method + data_offset);
+    if (!stash_art_page((uintptr_t)art_method + data_offset)) {
+      LOGE("Skipping JNI hook for %s.%s: failed to stash ART page", clz, nm->name);
+      nm->fnPtr = NULL;
+      (*env)->DeleteLocalRef(env, method);
+      continue;
+    }
 
     if (hooks_count < 32)
       hooks[hooks_count++] = *nm;
