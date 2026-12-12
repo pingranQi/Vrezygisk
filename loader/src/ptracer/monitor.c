@@ -420,8 +420,6 @@ void rezygiskd_listener_stop() {
 }
 
 #define MAX_RETRY_COUNT 5
-
-#define MAX_RETRY_COUNT 5
 static struct timespec last_zygote64 = { 0 };
 static int count_zygote64;
 static bool should_stop_inject64(void) {
