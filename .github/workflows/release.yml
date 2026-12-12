@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           submodules: "recursive"
           fetch-depth: 0
@@ -84,7 +84,7 @@ jobs:
               }
               with open(filename, "w", encoding="utf-8") as f:
                   json.dump(payload, f, ensure_ascii=False, indent=2)
-                  f.write("\n")
+                  f.write("\\n")
           PY
 
       - name: Publish release assets
@@ -92,10 +92,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_VERSION" \
-            build/ksu/out/ReZygisk-*-release.zip \
-            build/apatch/out/ReZygisk-APatch-*-release.zip \
-            --title "ReZygisk $RELEASE_VERSION" \
+          gh release create "$RELEASE_VERSION" \\
+            build/ksu/out/ReZygisk-*-release.zip \\
+            build/apatch/out/ReZygisk-APatch-*-release.zip \\
+            --title "ReZygisk $RELEASE_VERSION" \\
             --generate-notes
 
       - name: Verify published release assets
@@ -129,7 +129,7 @@ jobs:
           fi
 
       - name: Upload update channel files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ReZygisk-update-channels
           path: |
