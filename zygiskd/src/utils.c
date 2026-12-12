@@ -23,6 +23,10 @@
 #include "utils.h"
 #include "mountinfo_parser.h"
 
+/* Keep native-size IPC fields ABI-compatible with the arm64 loader. */
+_Static_assert(sizeof(size_t) == sizeof(uint64_t),
+               "daemon IPC requires 64-bit size_t on both peers");
+
 bool switch_mount_namespace(pid_t pid) {
   char path[PATH_MAX];
   snprintf(path, sizeof(path), "/proc/%d/ns/mnt", pid);
