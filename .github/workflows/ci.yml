@@ -71,6 +71,9 @@ jobs:
           du -h build/${{ matrix.root_impl }}/out/*.zip
           ls -lh build/${{ matrix.root_impl }}/out/*.zip
 
+      - name: Enforce archive size budget
+        run: python3 tools/ci_size_budget.py build/${{ matrix.root_impl }}/out/*-release.zip build/${{ matrix.root_impl }}/out/*-debug.zip
+
       - name: Upload release
         uses: actions/upload-artifact@v7
         with:
