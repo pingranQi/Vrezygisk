@@ -223,7 +223,16 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
     close(companion_fd);
 
     int status = 0;
-    waitpid(pid, &status, 0);
+    pid_t waited;
+    do {
+      waited = waitpid(pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+
+    if (waited == -1) {
+      LOGE("Failed waiting for companion child: %s", strerror(errno));
+      close(daemon_fd);
+      return -1;
+    }
 
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
       LOGE("Exited with status %d", status);
@@ -406,25 +415,21 @@ void zygiskd_start(char *restrict argv[]) {
   while (1) {
     int client_fd = accept(socket_fd, NULL, NULL);
     if (client_fd == -1) {
+      if (errno == EINTR) continue;
       LOGE("accept: %s", strerror(errno));
-
       break;
     }
 
     uint8_t action8 = 0;
     ssize_t len = read_uint8_t(client_fd, &action8);
     if (len == -1) {
-      LOGE("read: %s", strerror(errno));
-
+      LOGE("Failed reading daemon action: %s", strerror(errno));
       close(client_fd);
-
-      break;
+      continue;
     } else if (len == 0) {
-      LOGI("Client disconnected");
-
+      LOGI("Client disconnected before sending an action");
       close(client_fd);
-
-      break;
+      continue;
     }
 
     enum DaemonSocketAction action = (enum DaemonSocketAction)action8;
@@ -598,7 +603,8 @@ void zygiskd_start(char *restrict argv[]) {
           }
         }
 
-        if (module->companion <= -1) {
+        /* -2 means the module has no companion entry; do not retry it. */
+        if (module->companion == -1) {
           module->companion = spawn_companion(argv, module->name, module->lib_fd);
 
           if (module->companion >= 0) {
