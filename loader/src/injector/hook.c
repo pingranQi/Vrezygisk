@@ -418,14 +418,15 @@ static bool get_mapping_prot(uintptr_t addr, int *prot) {
 static bool stash_art_page(uintptr_t addr) {
   size_t pagesize = (size_t)getpagesize();
   uintptr_t page = addr & ~(pagesize - 1);
+  /* Fast path first: an already stashed page needs no procfs maps scan. */
+  for (size_t i = 0; i < jni_hook_list_count; i++) {
+    if (jni_hook_list[i].orig == page) return true;
+  }
+
   int prot = 0;
   if (!get_mapping_prot(page, &prot) || !(prot & PROT_READ)) {
     LOGE("Cannot determine readable ART mapping protection for %p", (void *)page);
     return false;
-  }
-
-  for (size_t i = 0; i < jni_hook_list_count; i++) {
-    if (jni_hook_list[i].orig == page) return true;
   }
 
   struct jni_hook_entry *tmp_jni_hook_list = realloc(jni_hook_list, (jni_hook_list_count + 1) * sizeof(struct jni_hook_entry));
@@ -578,6 +579,17 @@ static bool sync_art_pages(void) {
   bool success = true;
   for (size_t i = 0; i < jni_hook_list_count; i++) {
     struct jni_hook_entry *entry = &jni_hook_list[i];
+
+    /*
+     * Most pages are unchanged between hook installation and cleanup. Avoid
+     * the mprotect pair and word scan when the live page already matches its
+     * backup. This is a prefilter only; changed pages still use the original
+     * word-wise hook-preserving merge below.
+     */
+    if (memcmp((const void *)entry->orig, (const void *)entry->backup, pagesize) == 0) {
+      continue;
+    }
+
     /* The stashed VMA inherits ART's original protection, which may be read-only. */
     if (mprotect((void *)entry->backup, pagesize, PROT_READ | PROT_WRITE) == -1) {
       PLOGE("Failed to make ART backup page writable at %p", (void *)entry->backup);
