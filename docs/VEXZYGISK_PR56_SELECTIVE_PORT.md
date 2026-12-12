@@ -76,3 +76,44 @@ No port of process/mapping concealment, ptrace cleanup, anonymous remapping, pro
 - This is a local path-construction hardening change. It does not alter daemon wire framing, module ordering, mount-namespace behavior, or authorization decisions.
 - Validation: covered by the KernelSU/APatch CI build and host test workflow; runtime mount-namespace behavior still requires device validation.
 - The daemon's fixed Unix-socket path now has a compile-time `sun_path` capacity assertion plus a checked `snprintf()` construction, preventing future path changes from silently truncating the address.
+
+## Monitor lifecycle and event-loop hardening
+
+- Extracted the four-state monitor transition policy into `loader/src/ptracer/monitor_state.h`; START/STOP/STOPPED/EXIT transitions are pure and host-tested.
+- Extracted epoll ownership into `monitor_event_loop.c/.h`.
+- Use `epoll_create1(EPOLL_CLOEXEC)` and `eventfd(EFD_CLOEXEC | EFD_NONBLOCK)`; the eventfd wakes a blocked epoll loop when stop is requested from another thread.
+- Retry `epoll_wait` on EINTR, dispatch by registered fd rather than type-punning a function pointer through `epoll_event.data.ptr`, reject duplicate/invalid registrations, and fail the loop on EPOLLERR/EPOLLHUP rather than repeatedly dispatching a permanently ready bad fd.
+- Bound registered sources to 16; no heap allocation is needed for event registrations.
+- Monitor initialization now checks event-loop and registration failures, and the listener closes its socket if bind fails.
+- Host tests cover state transitions, event dispatch, external stop wakeup, CLOEXEC, duplicate registration, and HUP handling.
+- Device-side ptrace lifecycle and soft-reboot stress tests remain pending.
+
+## ELF/GOT malformed-input coverage
+
+- Require the PT_DYNAMIC byte range to fit in the file and contain whole Elf64_Dyn entries.
+- Require a DT_NULL terminator before parsing the dynamic tags.
+- Reject DT_PLTRELSZ values that are not an exact multiple of the selected REL/RELA entry size.
+- Require the requested symbol name's terminating NUL to have been read from the file; a zero-filled local buffer tail can no longer make an unterminated on-disk name look valid.
+- Added malformed fixtures for an out-of-range program-header table, invalid program-header entry size, missing DT_NULL, partial dynamic entry, partial RELA entry, and a dynstr name that ends exactly at EOF.
+- Run the ELF/GOT host suite under ASan/UBSan when the host compiler supports it.
+
+## Build artifact size budget
+
+Baseline observed in the passing CI build on 2026-12-12:
+- KernelSU and APatch release ZIPs: approximately 98 KiB each.
+- KernelSU and APatch debug ZIPs: approximately 223-224 KiB each.
+
+Enforced compressed-size ceilings:
+- Release: 128 KiB.
+- Debug: 320 KiB.
+
+The headroom is intentional to absorb small metadata/toolchain changes while catching accidental inclusion of large debug objects or duplicated assets. The budget check runs for both root-manager build flavors before artifact upload.
+
+## InsertNameZygisk reference review
+
+Reference: [ThePedroo/InsertNameZygisk](https://github.com/ThePedroo/InsertNameZygisk), inspected at initial commit `8ece987d60e8627668fbf68eb075e729f76b060d5cca464eabeac87580865d70`.
+
+- The repository is a single-commit AGPL-3.0 snapshot and its README explicitly advertises a stealth-oriented rewrite and removal of Magisk/KernelSU/APatch integration. Those product and concealment claims are not treated as engineering evidence.
+- Its monitor uses `epoll_create1(EPOLL_CLOEXEC)` and retries `epoll_wait` on EINTR, which are sound descriptor/lifecycle practices. However, it has no wake fd for a stop request while epoll is blocked, and its HUP/ERR handling can leave a permanently ready descriptor registered. The new Vrezygisk event-loop wrapper addresses both by using eventfd and terminating cleanly on a broken source.
+- Its byte-buffer growth checks and small module-name cache are potentially useful patterns, but importing its daemon codec would be a wire-protocol rewrite. No such rewrite or source-code copy is included in this batch.
+- No process/mapping concealment, anti-detection behavior, ptrace cleanup, or root-manager removal was ported.
