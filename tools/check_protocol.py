@@ -97,8 +97,8 @@ def main() -> int:
          enum_values(loader, "mount_namespace_state")),
     )
     abi_checks = (
-        ("loader LP64 size_t assertion", "_Static_assert(sizeof(size_t) == sizeof(uint64_t)" in loader_socket),
-        ("daemon LP64 size_t assertion", "_Static_assert(sizeof(size_t) == sizeof(uint64_t)" in daemon_utils),
+        ("loader LP64 size_t assertion", "#if SIZE_MAX != UINT64_MAX" in loader_socket),
+        ("daemon LP64 size_t assertion", "#if SIZE_MAX != UINT64_MAX" in daemon_utils),
     )
     for label, ok in abi_checks:
         if not ok:
