@@ -30,7 +30,7 @@ COMMON_SRCS = src/common/daemon.c src/common/elf_util.c   \
 			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c
 INJECTOR_SRCS = src/injector/alloc.c src/injector/cpp_strings.c src/injector/entry.c \
                 src/injector/hook.c src/injector/ptrace_clear.c src/injector/hiding.c
-PTRACER_SRCS = src/ptracer/main.c src/ptracer/monitor.c src/ptracer/ptracer.c \
+PTRACER_SRCS = src/ptracer/main.c src/ptracer/monitor.c src/ptracer/monitor_event_loop.c src/ptracer/ptracer.c \
 			   src/ptracer/remote_csoloader.c src/ptracer/utils.c
 
 COMMON_OBJS = $(patsubst src/common/%.c,$(OBJ_DIR)/common/%.o,$(COMMON_SRCS))
