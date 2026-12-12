@@ -212,90 +212,116 @@ int unix_listener_from_path(const char *restrict path) {
   return socket_fd;
 }
 
+/*
+ * Stream sockets may complete a read/write with fewer bytes than requested.
+ * All daemon IPC scalar and string fields use these exact-transfer helpers.
+ */
+static ssize_t socket_write_full(int fd, const void *buf, size_t count) {
+  size_t offset = 0;
+  while (offset < count) {
+    ssize_t ret = send(fd, (const char *)buf + offset, count - offset, MSG_NOSIGNAL);
+    if (ret < 0) {
+      if (errno == EINTR) continue;
+      LOGE("send: %s", strerror(errno));
+      return -1;
+    }
+    if (ret == 0) return (ssize_t)offset;
+    offset += (size_t)ret;
+  }
+  return (ssize_t)offset;
+}
+
+static ssize_t socket_read_full(int fd, void *buf, size_t count) {
+  size_t offset = 0;
+  while (offset < count) {
+    ssize_t ret = recv(fd, (char *)buf + offset, count - offset, 0);
+    if (ret < 0) {
+      if (errno == EINTR) continue;
+      LOGE("recv: %s", strerror(errno));
+      return -1;
+    }
+    if (ret == 0) return (ssize_t)offset;
+    offset += (size_t)ret;
+  }
+  return (ssize_t)offset;
+}
+
 ssize_t write_fd(int fd, int sendfd) {
   char cmsgbuf[CMSG_SPACE(sizeof(int))];
   char buf[1] = { 0 };
-
-  struct iovec iov = {
-    .iov_base = buf,
-    .iov_len = sizeof(buf)
-  };
-
+  struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
   struct msghdr msg = {
-    .msg_iov = &iov,
-    .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_iov = &iov, .msg_iovlen = 1,
+    .msg_control = cmsgbuf, .msg_controllen = sizeof(cmsgbuf)
   };
 
   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
   cmsg->cmsg_len = CMSG_LEN(sizeof(int));
   cmsg->cmsg_level = SOL_SOCKET;
   cmsg->cmsg_type = SCM_RIGHTS;
-
   memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
 
-  ssize_t ret = sendmsg(fd, &msg, 0);
-  if (ret == -1) {
-    LOGE("sendmsg: %s", strerror(errno));
-
-    return -1;
-  }
-
+  ssize_t ret;
+  do {
+    ret = sendmsg(fd, &msg, MSG_NOSIGNAL);
+  } while (ret < 0 && errno == EINTR);
+  if (ret < 0) LOGE("sendmsg: %s", strerror(errno));
   return ret;
 }
 
 int read_fd(int fd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
-
-  int cnt = 1;
-  struct iovec iov = {
-    .iov_base = &cnt,
-    .iov_len = sizeof(cnt)
-  };
-
+  char cmsgbuf[CMSG_SPACE(sizeof(int) * 2)];
+  char payload = 0;
+  struct iovec iov = { .iov_base = &payload, .iov_len = sizeof(payload) };
   struct msghdr msg = {
-    .msg_iov = &iov,
-    .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_iov = &iov, .msg_iovlen = 1,
+    .msg_control = cmsgbuf, .msg_controllen = sizeof(cmsgbuf)
   };
 
-  ssize_t ret = recvmsg(fd, &msg, MSG_WAITALL);
-  if (ret == -1) {
+  ssize_t ret;
+  do {
+    ret = recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC);
+  } while (ret < 0 && errno == EINTR);
+  if (ret < 0) {
     LOGE("recvmsg: %s", strerror(errno));
-
     return -1;
   }
 
-  struct cmsghdr *cmsg;
-  int sendfd = -1;
+  int received_fd = -1;
+  size_t received_count = 0;
+  for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+       cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len < CMSG_LEN(0)) continue;
 
-  for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS || cmsg->cmsg_len < CMSG_LEN(sizeof(int))) continue;
+    size_t data_len = cmsg->cmsg_len - CMSG_LEN(0);
+    if (data_len % sizeof(int) != 0) continue;
 
-    memcpy(&sendfd, CMSG_DATA(cmsg), sizeof(int));
-
-    break;
+    size_t count = data_len / sizeof(int);
+    const int *fds = (const int *)CMSG_DATA(cmsg);
+    for (size_t i = 0; i < count; ++i) {
+      if (received_count++ == 0) received_fd = fds[i];
+      else close(fds[i]);
+    }
   }
 
-  if (sendfd == -1) {
-    LOGE("Failed to receive fd: No valid fd found in ancillary data.");
-
+  if (ret != (ssize_t)sizeof(payload) || (msg.msg_flags & MSG_CTRUNC) != 0 ||
+      received_count != 1 || received_fd < 0) {
+    if (received_fd >= 0) close(received_fd);
+    LOGE("Failed to receive exactly one complete fd in read_fd");
     return -1;
   }
-
-  return sendfd;
+  return received_fd;
 }
 
-#define write_func(type)                    \
-  ssize_t write_## type(int fd, type val) { \
-    return write(fd, &val, sizeof(type));   \
+#define write_func(type)                                      \
+  ssize_t write_## type(int fd, type val) {                   \
+    return socket_write_full(fd, &val, sizeof(type));         \
   }
 
-#define read_func(type)                     \
-  ssize_t read_## type(int fd, type *val) { \
-    return read(fd, val, sizeof(type));     \
+#define read_func(type)                                       \
+  ssize_t read_## type(int fd, type *val) {                   \
+    return socket_read_full(fd, val, sizeof(type));           \
   }
 
 write_func(size_t)
@@ -308,48 +334,49 @@ write_func(uint8_t)
 read_func(uint8_t)
 
 ssize_t write_string(int fd, const char *restrict str) {
+  if (str == NULL) return -1;
   size_t str_len = strlen(str);
-  ssize_t written_bytes = write(fd, &str_len, sizeof(size_t));
-  if (written_bytes != sizeof(size_t)) {
-    LOGE("Failed to write string length: Not all bytes were written (%zd != %zu).", written_bytes, sizeof(size_t));
-
+  if (str_len > (1u << 20)) {
+    LOGE("Failed to write string: Length %zu is out of bounds.", str_len);
     return -1;
   }
 
-  written_bytes = write(fd, str, str_len);
-  if ((size_t)written_bytes != str_len) {
-    LOGE("Failed to write string: Not all bytes were written.");
-
+  ssize_t written_bytes = socket_write_full(fd, &str_len, sizeof(str_len));
+  if (written_bytes != (ssize_t)sizeof(str_len)) {
+    LOGE("Failed to write string length: %zd != %zu.", written_bytes, sizeof(str_len));
     return -1;
   }
 
+  written_bytes = socket_write_full(fd, str, str_len);
+  if (written_bytes != (ssize_t)str_len) {
+    LOGE("Failed to write string: %zd != %zu.", written_bytes, str_len);
+    return -1;
+  }
   return written_bytes;
 }
 
 ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
+  if (buf == NULL || buf_size == 0) return -1;
+
   size_t str_len = 0;
-  ssize_t read_bytes = read(fd, &str_len, sizeof(size_t));
-  if (read_bytes != (ssize_t)sizeof(size_t)) {
-    LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).", read_bytes, sizeof(size_t));
-
+  ssize_t read_bytes = socket_read_full(fd, &str_len, sizeof(str_len));
+  if (read_bytes != (ssize_t)sizeof(str_len)) {
+    LOGE("Failed to read string length: %zd != %zu.", read_bytes, sizeof(str_len));
     return -1;
   }
 
-  if (str_len > buf_size - 1) {
-    LOGE("Failed to read string: Buffer is too small (%zu > %zu - 1).", str_len, buf_size);
-
+  if (str_len > (1u << 20) || str_len >= buf_size) {
+    LOGE("Failed to read string: Length %zu exceeds buffer limit %zu.", str_len, buf_size);
     return -1;
   }
 
-  read_bytes = read(fd, buf, str_len);
+  read_bytes = socket_read_full(fd, buf, str_len);
   if (read_bytes != (ssize_t)str_len) {
-    LOGE("Failed to read string: Promised bytes doesn't exist (%zd != %zu).", read_bytes, str_len);
-
+    LOGE("Failed to read string: %zd != %zu.", read_bytes, str_len);
     return -1;
   }
 
-  if (str_len > 0) buf[str_len] = '\0';
-
+  buf[str_len] = '\0';
   return read_bytes;
 }
 
