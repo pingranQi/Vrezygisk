@@ -28,17 +28,17 @@ static void test_tables(void) {
   assert(!elf_file_table_valid(256, UINT64_MAX - 7, 2, 8, 8));
 }
 
-static void test_32_bit_style_limits(void) {
+static void test_large_file_offsets(void) {
   const size_t small_file = 4096;
   assert(elf_file_range_valid(small_file, 4095, 1));
-  assert(!elf_file_range_valid(small_file, UINT32_MAX, 1));
-  assert(!elf_file_table_valid(small_file, 0, UINT32_MAX, 16, 16));
+  assert(!elf_file_range_valid(small_file, UINT64_MAX, 1));
+  assert(!elf_file_table_valid(small_file, 0, UINT64_MAX, 16, 16));
 }
 
 int main(void) {
   test_byte_ranges();
   test_tables();
-  test_32_bit_style_limits();
+  test_large_file_offsets();
   puts("ELF file bounds host tests: PASS");
   return 0;
 }
