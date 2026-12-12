@@ -1,6 +1,8 @@
 ROOT_DIR := ..
 include ../common.mk
 
+.DEFAULT_GOAL := all
+
 BUILD_DIR ?= $(ROOT_DIR)/build
 
 OBJ_ROOT = $(BUILD_DIR)/obj/$(BUILD_TYPE)/loader
