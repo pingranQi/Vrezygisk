@@ -9,6 +9,11 @@
 
 #include "socket_utils.h"
 
+/* The current native-size IPC fields are an LP64-only wire contract. */
+#if SIZE_MAX != UINT64_MAX
+#error "daemon IPC requires 64-bit size_t on both peers"
+#endif
+
 /* TODO: Perhaps merge the write and read functions?
            Their signature and a single function changes. */
 ssize_t write_loop(int fd, const void *buf, size_t count) {

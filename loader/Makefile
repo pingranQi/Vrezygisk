@@ -1,6 +1,8 @@
 ROOT_DIR := ..
 include ../common.mk
 
+.DEFAULT_GOAL := all
+
 BUILD_DIR ?= $(ROOT_DIR)/build
 
 OBJ_ROOT = $(BUILD_DIR)/obj/$(BUILD_TYPE)/loader
@@ -18,13 +20,13 @@ else
 	TYPE_LDFLAGS =
 endif
 
-LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra -fno-rtti -fno-exceptions         \
-				-fno-stack-protector -fomit-frame-pointer -Wno-builtin-macro-redefined \
-				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\"$(ZKSU_VERSION)\"
+LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra -fomit-frame-pointer \
+				-Wno-builtin-macro-redefined '-D__FILE__=__FILE_NAME__' \
+				-DZKSU_VERSION=\"$(ZKSU_VERSION)\"
 
-COMMON_LDFLAGS = -static-libstdc++ -Wl,--build-id=sha1 -Wl,--no-rosegment           \
+COMMON_LDFLAGS = -Wl,--build-id=sha1 -Wl,--no-rosegment \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
-				 -Qunused-arguments -Wl,--gc-sections
+				 -Wl,--gc-sections
 
 COMMON_SRCS = src/common/daemon.c src/common/elf_util.c   \
 			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c
@@ -52,7 +54,9 @@ CSOLOADER_DIR = src/external/csoloader
 COMMON_INCLUDES = -Isrc/include
 INJECTOR_INCLUDES = -Isrc/include -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
 
-.PHONY: all arch clean
+.PHONY: all arch clean FORCE
+
+FORCE:
 
 all:
 	@for arch in $(ARCHS); do                                                                                  \
@@ -85,6 +89,11 @@ $(OBJ_DIR)/common/%.o: src/common/%.c
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
 		$(COMMON_INCLUDES) -fPIC -c $< -o $@
+
+src/injector/jni_hooks.h: FORCE src/injector/gen_jni_hooks.py
+	cd src/injector && python3 gen_jni_hooks.py
+
+$(OBJ_DIR)/injector/hook.o: src/injector/jni_hooks.h
 
 $(OBJ_DIR)/injector/%.o: src/injector/%.c
 	@mkdir -p $(dir $@)

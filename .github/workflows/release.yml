@@ -18,6 +18,12 @@ jobs:
           submodules: "recursive"
           fetch-depth: 0
 
+      - name: Host memory regression tests
+        run: sh tests/host/run.sh
+
+      - name: Verify daemon protocol definitions
+        run: python3 tools/check_protocol.py
+
       - name: Setup signing keys
         env:
           private_key: ${{ secrets.ORG_PRIVATE_KEY }}
@@ -56,9 +62,22 @@ jobs:
           apatch_zip=(build/apatch/out/ReZygisk-APatch-*-release.zip)
           test -f "${ksu_zip[0]}"
           test -f "${apatch_zip[0]}"
-          unzip -tq "${ksu_zip[0]}"
-          unzip -tq "${apatch_zip[0]}"
+          for zipfile in "${ksu_zip[0]}" "${apatch_zip[0]}"; do
+            unzip -tq "$zipfile"
+            listing=$(unzip -Z1 "$zipfile")
+            grep -qx 'bin/arm64-v8a/zygiskd' <<< "$listing"
+            grep -qx 'lib/arm64-v8a/libzygisk.so' <<< "$listing"
+            grep -qx 'zygisk/arm64-v8a.so' <<< "$listing"
+            grep -qx 'treat_wheel/state' <<< "$listing"
+            ! grep -Eq '(^|/)armeabi-v7a/|(^|/)x86_64?/' <<< "$listing"
+            description=$(unzip -p "$zipfile" module.prop | grep '^description=' | cut -d= -f2-)
+            test -n "$description"
+          done
           ! unzip -Z1 "${apatch_zip[0]}" | grep -qx 'late-load.sh'
+          grep -qx 'late-load.sh' <(unzip -Z1 "${ksu_zip[0]}")
+
+      - name: Enforce release archive size budget
+        run: python3 tools/ci_size_budget.py build/ksu/out/*-release.zip build/apatch/out/*-release.zip
 
       - name: Generate update channels
         env:

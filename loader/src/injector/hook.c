@@ -418,14 +418,15 @@ static bool get_mapping_prot(uintptr_t addr, int *prot) {
 static bool stash_art_page(uintptr_t addr) {
   size_t pagesize = (size_t)getpagesize();
   uintptr_t page = addr & ~(pagesize - 1);
+  /* Fast path first: an already stashed page needs no procfs maps scan. */
+  for (size_t i = 0; i < jni_hook_list_count; i++) {
+    if (jni_hook_list[i].orig == page) return true;
+  }
+
   int prot = 0;
   if (!get_mapping_prot(page, &prot) || !(prot & PROT_READ)) {
     LOGE("Cannot determine readable ART mapping protection for %p", (void *)page);
     return false;
-  }
-
-  for (size_t i = 0; i < jni_hook_list_count; i++) {
-    if (jni_hook_list[i].orig == page) return true;
   }
 
   struct jni_hook_entry *tmp_jni_hook_list = realloc(jni_hook_list, (jni_hook_list_count + 1) * sizeof(struct jni_hook_entry));
@@ -578,6 +579,17 @@ static bool sync_art_pages(void) {
   bool success = true;
   for (size_t i = 0; i < jni_hook_list_count; i++) {
     struct jni_hook_entry *entry = &jni_hook_list[i];
+
+    /*
+     * Most pages are unchanged between hook installation and cleanup. Avoid
+     * the mprotect pair and word scan when the live page already matches its
+     * backup. This is a prefilter only; changed pages still use the original
+     * word-wise hook-preserving merge below.
+     */
+    if (memcmp((const void *)entry->orig, (const void *)entry->backup, pagesize) == 0) {
+      continue;
+    }
+
     /* The stashed VMA inherits ART's original protection, which may be read-only. */
     if (mprotect((void *)entry->backup, pagesize, PROT_READ | PROT_WRITE) == -1) {
       PLOGE("Failed to make ART backup page writable at %p", (void *)entry->backup);
@@ -1227,6 +1239,103 @@ static void rz_fork_post(struct zygisk_context *ctx __attribute__((unused))) {
   g_ctx = NULL;
 }
 
+/*
+ * Re-open daemon-advertised module paths component-by-component. Keep the
+ * final fd alive while CSOLoader reads /proc/self/fd/N, avoiding symlink
+ * traversal and path replacement between validation and ELF loading.
+ */
+static int open_module_payload(const char *path) {
+  static const char prefix[] = "/data/adb/modules/";
+  if (!path || strncmp(path, prefix, sizeof(prefix) - 1) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  const char *name = path + sizeof(prefix) - 1;
+  const char *suffix = strstr(name, "/zygisk/");
+  if (!suffix || suffix == name || strchr(suffix + sizeof("/zygisk/") - 1, '/')) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  size_t name_len = (size_t)(suffix - name);
+  if ((name_len == 1 && name[0] == '.') ||
+      (name_len == 2 && name[0] == '.' && name[1] == '.')) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  const char *filename = suffix + sizeof("/zygisk/") - 1;
+  size_t filename_len = strlen(filename);
+  if (filename_len <= 3 || strcmp(filename + filename_len - 3, ".so") != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  char module_name[NAME_MAX + 1];
+  if (name_len > NAME_MAX) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  memcpy(module_name, name, name_len);
+  module_name[name_len] = '\0';
+
+  int modules_fd = open("/data/adb/modules", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (modules_fd == -1) return -1;
+  int module_fd = openat(modules_fd, module_name,
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  int saved_errno = errno;
+  close(modules_fd);
+  if (module_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  struct stat disabled_stat;
+  if (fstatat(module_fd, "disable", &disabled_stat, AT_SYMLINK_NOFOLLOW) == 0) {
+    close(module_fd);
+    errno = ECANCELED;
+    return -1;
+  }
+  if (errno != ENOENT) {
+    saved_errno = errno;
+    close(module_fd);
+    errno = saved_errno;
+    return -1;
+  }
+
+  int zygisk_fd = openat(module_fd, "zygisk",
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  saved_errno = errno;
+  close(module_fd);
+  if (zygisk_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  int payload_fd = openat(zygisk_fd, filename, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  saved_errno = errno;
+  close(zygisk_fd);
+  if (payload_fd == -1) {
+    errno = saved_errno;
+    return -1;
+  }
+
+  struct stat st;
+  if (fstat(payload_fd, &st) == -1) {
+    saved_errno = errno;
+    close(payload_fd);
+    errno = saved_errno;
+    return -1;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(payload_fd);
+    errno = EINVAL;
+    return -1;
+  }
+  return payload_fd;
+}
+
 static bool load_modules_only(void) {
   struct zygisk_modules ms;
   if (!rezygiskd_read_modules(&ms)) {
@@ -1235,7 +1344,12 @@ static bool load_modules_only(void) {
     return false;
   }
 
-  zygisk_modules = (struct rezygisk_module *)malloc(ms.modules_count * sizeof(struct rezygisk_module));
+  if (ms.modules_count == 0) {
+    free_modules(&ms);
+    return true;
+  }
+
+  zygisk_modules = (struct rezygisk_module *)calloc(ms.modules_count, sizeof(struct rezygisk_module));
   if (!zygisk_modules) {
     LOGE("Failed to allocate memory for modules");
 
@@ -1244,32 +1358,55 @@ static bool load_modules_only(void) {
     return false;
   }
 
+  /*
+   * Keep daemon indices stable while walking the original module snapshot.
+   * Remove failed entries only after loading, in descending index order:
+   * daemon-side memmove then cannot shift any index still pending removal.
+   */
+  bool *remove_modules = ms.modules_count ? calloc(ms.modules_count, sizeof(bool)) : NULL;
+  if (ms.modules_count && !remove_modules) {
+    LOGE("Failed to allocate module removal bitmap");
+    free(zygisk_modules);
+    zygisk_modules = NULL;
+    free_modules(&ms);
+    return false;
+  }
+
   for (size_t i = 0; i < ms.modules_count; i++) {
     const char *lib_path = ms.modules[i];
+    int module_fd = open_module_payload(lib_path);
+    if (module_fd == -1) {
+      LOGE("Failed to safely open module [%s]: %s", lib_path, strerror(errno));
+      remove_modules[i] = true;
+      continue;
+    }
 
-    if (!csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path)) {
+    char fd_path[64];
+    int fd_path_len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", module_fd);
+    if (fd_path_len < 0 || (size_t)fd_path_len >= sizeof(fd_path) ||
+        !csoloader_load(&zygisk_modules[zygisk_module_length].lib, fd_path)) {
       LOGE("Failed to load module [%s]", lib_path);
+      close(module_fd);
 
       /* INFO: In case a module failed to load, update the list of available modules
            in ReZygiskd to avoid a mismatch between the loaded modules in ReZygisk
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      remove_modules[i] = true;
 
       continue;
     }
 
     struct stat st;
-    if (stat(lib_path, &st) != 0) {
-      PLOGE("Failed to stat module [%s]", lib_path);
-
+    if (fstat(module_fd, &st) != 0) {
+      PLOGE("Failed to stat opened module [%s]", lib_path);
+      close(module_fd);
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
-
-      rezygiskd_remove_module(i);
-
+      remove_modules[i] = true;
       continue;
     }
+    close(module_fd);
 
     zygisk_modules[zygisk_module_length].dev = st.st_dev;
     zygisk_modules[zygisk_module_length].ino = st.st_ino;
@@ -1280,7 +1417,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      remove_modules[i] = true;
 
       continue;
     }
@@ -1295,6 +1432,20 @@ static bool load_modules_only(void) {
     zygisk_module_length++;
   }
 
+  /*
+   * Remove failed daemon entries from highest to lowest index. This keeps
+   * all lower pending indices valid while daemon RemoveModule compacts its
+   * array with memmove.
+   */
+  for (size_t i = ms.modules_count; i > 0; i--) {
+    size_t index = i - 1;
+    if (!remove_modules[index]) continue;
+    if (!rezygiskd_remove_module(index)) {
+      LOGE("Failed to remove unavailable module at daemon index %zu", index);
+    }
+  }
+
+  free(remove_modules);
   free_modules(&ms);
 
   return true;
@@ -1627,61 +1778,85 @@ static bool hook_unregister(const char *lib_name, const char *symbol, bool is_pr
   return true;
 }
 
-#define PLT_HOOK_REGISTER_SYM(LIB, SYM, NAME, IS_PREFIX)                       \
-  hook_register(LIB, SYM, IS_PREFIX, (void *)new_##NAME, (void **)&old_##NAME)
+struct builtin_hook {
+  const char *library;
+  const char *symbol;
+  void *replacement;
+  void **original;
+  bool prefix;
+};
 
-#define PLT_HOOK_REGISTER(LIB, SYM, IS_PREFIX)     \
-  PLT_HOOK_REGISTER_SYM(LIB, #SYM, SYM, IS_PREFIX)
+/* Keep built-in registration and teardown paired through one descriptor table. */
+static const struct builtin_hook zygote_hooks[] = {
+  { "libandroid_runtime.so", "fork", (void *)new_fork, (void **)&old_fork, false },
+  { "libandroid_runtime.so", "strdup", (void *)new_strdup, (void **)&old_strdup, false },
+  { "libandroid_runtime.so", "property_get", (void *)new_property_get, (void **)&old_property_get, false },
+};
 
-#define PLT_HOOK_UNREGISTER_SYM(LIB, SYM, NAME, IS_PREFIX)   \
-  hook_unregister(LIB, SYM, IS_PREFIX, (void **)&old_##NAME)
+static const struct builtin_hook file_descriptor_hooks[] = {
+  { "libandroid_runtime.so", "_ZNK18FileDescriptorInfo14ReopenOrDetach",
+    (void *)new__ZNK18FileDescriptorInfo14ReopenOrDetach,
+    (void **)&old__ZNK18FileDescriptorInfo14ReopenOrDetach, true },
+  { "libandroid_runtime.so", "_ZNK18FileDescriptorInfo10ReopenFile",
+    (void *)new__ZNK18FileDescriptorInfo10ReopenFile,
+    (void **)&old__ZNK18FileDescriptorInfo10ReopenFile, true },
+};
 
-#define PLT_HOOK_UNREGISTER(LIB, SYM, IS_PREFIX)     \
-  PLT_HOOK_UNREGISTER_SYM(LIB, #SYM, SYM, IS_PREFIX)
+static const struct builtin_hook art_hooks[] = {
+  { "libart.so", "pthread_attr_setstacksize",
+    (void *)new_pthread_attr_setstacksize,
+    (void **)&old_pthread_attr_setstacksize, false },
+};
+
+static bool apply_hook_table(const struct builtin_hook *hooks, size_t count, bool install) {
+  bool success = true;
+  for (size_t i = 0; i < count; ++i) {
+    const struct builtin_hook *hook = &hooks[i];
+    bool ok = install
+      ? hook_register(hook->library, hook->symbol, hook->prefix,
+                      hook->replacement, hook->original)
+      : hook_unregister(hook->library, hook->symbol, hook->prefix,
+                        hook->original);
+    if (!ok) success = false;
+  }
+  return success;
+}
 
 void hook_functions(void) {
   plti_init(&plti_ctx);
-
   plti_add_lib(&plti_ctx, "libandroid_runtime.so");
 
-  PLT_HOOK_REGISTER("libandroid_runtime.so", fork, false);
-  PLT_HOOK_REGISTER("libandroid_runtime.so", strdup, false);
-  PLT_HOOK_REGISTER("libandroid_runtime.so", property_get, false);
-
-  if (!PLT_HOOK_REGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo14ReopenOrDetach, true))
-    PLT_HOOK_REGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo10ReopenFile, true);
+  apply_hook_table(zygote_hooks, sizeof(zygote_hooks) / sizeof(zygote_hooks[0]), true);
+  if (!apply_hook_table(&file_descriptor_hooks[0], 1, true))
+    apply_hook_table(&file_descriptor_hooks[1], 1, true);
 }
 
 static void hook_unloader(void) {
   if (!plti_add_lib(&plti_ctx, "libart.so")) {
     LOGE("Failed to add libart.so to PLTI");
-
     return;
   }
 
-  PLT_HOOK_REGISTER("libart.so", pthread_attr_setstacksize, false);
-
-  PLT_HOOK_UNREGISTER("libandroid_runtime.so", property_get, false);
+  apply_hook_table(art_hooks, sizeof(art_hooks) / sizeof(art_hooks[0]), true);
+  /* The property hook only coordinates the ART-loaded transition. */
+  apply_hook_table(&zygote_hooks[2], 1, false);
 
   /* INFO: Load modules early on (before system server fork) to spread through all Zygotes */
-  if (!load_modules_only()) {
-    LOGE("Failed to load modules in hook_unloader");
-  }
-
+  if (!load_modules_only()) LOGE("Failed to load modules in hook_unloader");
   LOGD("ReZygisk unloader hooked successfully");
 }
 
 static void unhook_functions(void) {
-  PLT_HOOK_UNREGISTER("libandroid_runtime.so", fork, false);
-  PLT_HOOK_UNREGISTER("libandroid_runtime.so", strdup, false);
-  if (old__ZNK18FileDescriptorInfo14ReopenOrDetach)
-    PLT_HOOK_UNREGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo14ReopenOrDetach, true);
-  else if (old__ZNK18FileDescriptorInfo10ReopenFile)
-    PLT_HOOK_UNREGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo10ReopenFile, true);
-  else {
-    LOGE("Failed to unregister _ZNK18FileDescriptorInfo14ReopenOrDetach or _ZNK18FileDescriptorInfo10ReopenFile");
+  apply_hook_table(&zygote_hooks[0], 2, false);
 
+  if (old__ZNK18FileDescriptorInfo14ReopenOrDetach)
+    apply_hook_table(&file_descriptor_hooks[0], 1, false);
+  else if (old__ZNK18FileDescriptorInfo10ReopenFile)
+    apply_hook_table(&file_descriptor_hooks[1], 1, false);
+  else {
+    LOGE("Failed to unregister either FileDescriptorInfo hook");
     should_unmap_zygisk = false;
   }
-  PLT_HOOK_UNREGISTER("libart.so", pthread_attr_setstacksize, false);
+
+  apply_hook_table(art_hooks, sizeof(art_hooks) / sizeof(art_hooks[0]), false);
 }
