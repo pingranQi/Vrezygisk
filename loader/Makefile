@@ -20,7 +20,7 @@ endif
 
 LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra -fno-rtti -fno-exceptions         \
 				-fno-stack-protector -fomit-frame-pointer -Wno-builtin-macro-redefined \
-				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\"$(ZKSU_VERSION)\"
+				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\\\"$(ZKSU_VERSION)\\\"
 
 COMMON_LDFLAGS = -static-libstdc++ -Wl,--build-id=sha1 -Wl,--no-rosegment           \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
@@ -54,11 +54,9 @@ INJECTOR_INCLUDES = -Isrc/include -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
 
 .PHONY: all arch clean
 
+# Build exactly one ABI; ARCH is fixed to arm64-v8a in common.mk.
 all:
-	@for arch in $(ARCHS); do                                                                                  \
-		$(MAKE) BUILD_TYPE=$(BUILD_TYPE) BUILD_DIR=$(BUILD_DIR) ARCH=$$arch ZKSU_VERSION=$(ZKSU_VERSION) arch; \
-	done
-
+	$(MAKE) BUILD_TYPE=$(BUILD_TYPE) BUILD_DIR=$(BUILD_DIR) ARCH=$(ARCH) ZKSU_VERSION=$(ZKSU_VERSION) arch
 	@mkdir -p $(OBJ_ROOT)
 	@touch $(OBJ_ROOT)/.done
 
@@ -72,13 +70,13 @@ clean:
 $(PLTI_LIB):
 	@mkdir -p $(dir $@)
 	$(MAKE) -C $(PLTI_DIR) BUILD_TYPE=$(BUILD_TYPE) ARCH=$(ARCH) \
-		NDK_PATH=$(NDK_PATH) API_LEVEL=$(API_LEVEL)              \
+		NDK_PATH=$(NDK_PATH) API_LEVEL=$(API_LEVEL) \
 		out=$(BUILD_DIR)/obj/$(BUILD_TYPE)/plti/$(ARCH)
 
 $(CSOLOADER_LIB):
 	@mkdir -p $(dir $@)
 	$(MAKE) -C $(CSOLOADER_DIR) BUILD_TYPE=$(BUILD_TYPE) ARCH=$(ARCH) \
-		NDK_PATH=$(NDK_PATH) API_LEVEL=$(API_LEVEL)                   \
+		NDK_PATH=$(NDK_PATH) API_LEVEL=$(API_LEVEL) \
 		out=$(BUILD_DIR)/obj/$(BUILD_TYPE)/csoloader/$(ARCH)
 
 $(OBJ_DIR)/common/%.o: src/common/%.c
@@ -102,8 +100,8 @@ $(LIBCOMMON): $(COMMON_OBJS)
 
 $(LIBZYGISK): $(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB)
 	@mkdir -p $(dir $@)
-	$(CC_ARCH) -fPIC -shared -Wl,-soname,libzygisk.so                            \
-		$(COMMON_LDFLAGS) $(TYPE_LDFLAGS) -Wl,--wrap=free -Wl,--wrap=realloc     \
+	$(CC_ARCH) -fPIC -shared -Wl,-soname,libzygisk.so \
+		$(COMMON_LDFLAGS) $(TYPE_LDFLAGS) -Wl,--wrap=free -Wl,--wrap=realloc \
 		-nostartfiles $(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB) \
 		-llog -lm -o $@
 
