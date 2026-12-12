@@ -61,6 +61,23 @@ struct rzd_info_payload {
 #define CONTROLLER_SOCKET TMP_PATH "/init_monitor"
 #define PATH_CP_NAME TMP_PATH "/cp64.sock"
 
+
+#define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
+#define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
+
+#ifdef __aarch64__
+  #define ARCH_STR "arm64-v8a"
+#elif __arm__
+  #define ARCH_STR "armeabi-v7a"
+#elif __x86_64__
+  #define ARCH_STR "x86_64"
+#elif __i386__
+  #define ARCH_STR "x86"
+#else
+  #error "Unsupported architecture"
+  #define ARCH_STR "unknown"
+#endif
+
 /*
  * Resolve module payloads relative to an already-open modules directory.
  * O_NOFOLLOW prevents a module directory, zygisk directory, or payload symlink
@@ -105,29 +122,19 @@ static int open_module_library(int modules_fd, const char *name, bool check_disa
   }
 
   struct stat lib_stat;
-  if (fstat(lib_fd, &lib_stat) == -1 || !S_ISREG(lib_stat.st_mode)) {
-    saved_errno = errno ? errno : EINVAL;
+  if (fstat(lib_fd, &lib_stat) == -1) {
+    saved_errno = errno;
     close(lib_fd);
     errno = saved_errno;
     return -1;
   }
+  if (!S_ISREG(lib_stat.st_mode)) {
+    close(lib_fd);
+    errno = EINVAL;
+    return -1;
+  }
   return lib_fd;
 }
-#define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
-#define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
-
-#ifdef __aarch64__
-  #define ARCH_STR "arm64-v8a"
-#elif __arm__
-  #define ARCH_STR "armeabi-v7a"
-#elif __x86_64__
-  #define ARCH_STR "x86_64"
-#elif __i386__
-  #define ARCH_STR "x86"
-#else
-  #error "Unsupported architecture"
-  #define ARCH_STR "unknown"
-#endif
 
 /* WARNING: Dynamic memory based */
 static void load_modules(struct Context *restrict context) {
