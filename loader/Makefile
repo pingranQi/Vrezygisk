@@ -86,6 +86,11 @@ $(OBJ_DIR)/common/%.o: src/common/%.c
 	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
 		$(COMMON_INCLUDES) -fPIC -c $< -o $@
 
+src/injector/jni_hooks.h: src/injector/gen_jni_hooks.py
+	cd src/injector && python3 gen_jni_hooks.py
+
+$(OBJ_DIR)/injector/hook.o: src/injector/jni_hooks.h
+
 $(OBJ_DIR)/injector/%.o: src/injector/%.c
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
