@@ -171,7 +171,7 @@ static bool collect_maps_snapshot(struct hide_state *state) {
 
     int maps_fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (maps_fd == -1) {
-      PLOGE("anonymous memory: child open /proc/self/maps");
+      /* Child must remain async-signal-safe after raw clone(); parent logs non-zero exit. */
       close(sockets[1]);
       _exit(1);
     }
