@@ -16,8 +16,7 @@
 #include <link.h>
 #include <sys/syscall.h>
 
-#undef SYS_mmap
-#define SYS_mmap LP_SELECT(__NR_mmap2, __NR_mmap)
+#define SYS_mmap __NR_mmap
 
 #include "socket_utils.h"
 
@@ -69,14 +68,8 @@ static void cleanup_remote_mapping(int pid, struct user_regs_struct *regs,
 }
 
 static long remote_mmap_offset_arg(off_t file_offset, size_t page_size) {
-  /* INFO: mmap2 needs the offset in page units, unlike mmap */
-  #ifdef __LP64__
-    (void) page_size;
-
-    return file_offset;
-  #else
-    return (long)(file_offset / (off_t)page_size);
-  #endif
+  (void)page_size;
+  return (long)file_offset;
 }
 
 /* INFO: Parse ELF headers and compute the total mapping size for PT_LOAD segments. */
@@ -566,43 +559,16 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
     uintptr_t target = (uintptr_t)load_bias + (uintptr_t)r.r_offset;
     ElfW(Addr) value = 0;
 
-    #if defined(__aarch64__)
-      if (type == R_AARCH64_RELATIVE) {
-        value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
-      } else if (type == R_AARCH64_GLOB_DAT || type == R_AARCH64_JUMP_SLOT || type == R_AARCH64_ABS64) {
-        uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
-          return false;
-
-        value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r.r_addend : 0;
-      } else {
-        LOGE("Unsupported AArch64 RELA type %u", type);
-
-        return false;
-      }
-    #elif defined(__x86_64__)
-      if (type == R_X86_64_RELATIVE) {
-        value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
-      } else if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT || type == R_X86_64_64) {
-        uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
-          return false;
-
-        value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r.r_addend : 0;
-      } else {
-        LOGE("Unsupported x86_64 RELA type %u", type);
-        return false;
-      }
-    #else
-      (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths;
-
-      if (type == 0) value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
-      else {
-        LOGE("Unsupported RELA type %u", type);
-
-        return false;
-      }
-    #endif
+    if (type == R_AARCH64_RELATIVE) {
+      value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
+    } else if (type == R_AARCH64_GLOB_DAT || type == R_AARCH64_JUMP_SLOT || type == R_AARCH64_ABS64) {
+      uintptr_t sym_addr = 0;
+      if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr)) return false;
+      value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r.r_addend : 0;
+    } else {
+      LOGE("Unsupported AArch64 RELA type %u", type);
+      return false;
+    }
 
     if (!write_remote_addr(pid, target, value)) return false;
   }
@@ -615,78 +581,12 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
                               const char *const *needed_paths, uintptr_t load_bias,
                               off_t rel_off, size_t rel_sz) {
-  size_t count = rel_sz / sizeof(ElfW(Rel));
-
-  for (size_t i = 0; i < count; i++) {
-    ElfW(Rel) r;
-    if (!read_loop_offset(fd, &r, sizeof(r), rel_off + (off_t)(i * sizeof(r)))) return false;
-
-    unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
-    unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
-    uintptr_t target = (uintptr_t)load_bias + (uintptr_t)r.r_offset;
-    ElfW(Addr) addend = 0;
-    ElfW(Addr) value = 0;
-
-    #if defined(__arm__)
-      if (type == R_ARM_RELATIVE) {
-        if (!read_remote_addr(pid, target, &addend)) return false;
-
-        value = (ElfW(Addr))load_bias + addend;
-      } else if (type == R_ARM_GLOB_DAT || type == R_ARM_JUMP_SLOT || type == R_ARM_ABS32) {
-        uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
-          return false;
-
-        if (sym_addr == 0) value = 0;
-        else if (type == R_ARM_ABS32) {
-          if (!read_remote_addr(pid, target, &addend)) return false;
-
-          value = (ElfW(Addr))sym_addr + addend;
-        } else {
-          value = (ElfW(Addr))sym_addr;
-        }
-      } else {
-        LOGE("Unsupported ARM REL type %u", type);
-
-        return false;
-      }
-    #elif defined(__i386__)
-      if (type == R_386_RELATIVE) {
-        if (!read_remote_addr(pid, target, &addend)) return false;
-
-        value = (ElfW(Addr))load_bias + addend;
-      } else if (type == R_386_GLOB_DAT || type == R_386_JMP_SLOT || type == R_386_32) {
-        uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
-          return false;
-
-        if (sym_addr == 0) value = 0;
-        else if (type == R_386_32) {
-          if (!read_remote_addr(pid, target, &addend)) return false;
-
-          value = (ElfW(Addr))sym_addr + addend;
-        } else {
-          value = (ElfW(Addr))sym_addr;
-        }
-      } else {
-        LOGE("Unsupported i386 REL type %u", type);
-
-        return false;
-      }
-    #else
-      (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths; (void) addend; (void) read_remote_addr; (void) target;
-
-      LOGE("Unsupported REL relocation on this arch");
-
-      return false;
-    #endif
-
-    if (!write_remote_addr(pid, target, value)) return false;
-  }
-
-  return true;
+  (void)pid; (void)fd; (void)info; (void)local_map; (void)remote_map;
+  (void)needed_paths; (void)load_bias; (void)rel_off;
+  if (rel_sz == 0) return true;
+  LOGE("AArch64 ELF ABI requires RELA relocations; refusing REL section");
+  return false;
 }
-
 static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
                               const char *const *needed_paths, uintptr_t load_bias) {
