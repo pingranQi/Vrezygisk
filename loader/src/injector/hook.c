@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 
 #include <dlfcn.h>
 #include <link.h>
@@ -126,6 +127,7 @@ struct plt_hook_entry {
 struct jni_hook_entry {
   uintptr_t orig;
   uintptr_t backup;
+  int prot;
 };
 
 struct plti plti_ctx;
@@ -379,9 +381,44 @@ DCL_HOOK_FUNC(int, property_get, const char *key, char *value, const char *defau
 
 #undef DCL_HOOK_FUNC
 
+/* INFO: mremap() preserves VMA permissions; remember them before stashing ART pages. */
+static bool get_mapping_prot(uintptr_t addr, int *prot) {
+  FILE *maps = fopen("/proc/self/maps", "r");
+  if (!maps) {
+    PLOGE("Failed to open /proc/self/maps");
+    return false;
+  }
+
+  char line[512];
+  unsigned long long start = 0, end = 0;
+  char perms[5] = { 0 };
+  bool found = false;
+
+  while (fgets(line, sizeof(line), maps)) {
+    if (sscanf(line, "%llx-%llx %4s", &start, &end, perms) != 3) continue;
+    if ((unsigned long long)addr < start || (unsigned long long)addr >= end) continue;
+
+    *prot = 0;
+    if (perms[0] == 'r') *prot |= PROT_READ;
+    if (perms[1] == 'w') *prot |= PROT_WRITE;
+    if (perms[2] == 'x') *prot |= PROT_EXEC;
+    found = true;
+    break;
+  }
+
+  fclose(maps);
+  return found;
+}
+
 static void stash_art_page(uintptr_t addr) {
   size_t pagesize = (size_t)getpagesize();
   uintptr_t page = addr & ~(pagesize - 1);
+  int prot = 0;
+
+  if (!get_mapping_prot(page, &prot) || !(prot & PROT_READ)) {
+    LOGE("Cannot determine readable ART mapping protection for %p", (void *)page);
+    return;
+  }
 
   for (size_t i = 0; i < jni_hook_list_count; i++) {
     if (jni_hook_list[i].orig == page) return;
@@ -446,7 +483,7 @@ static void stash_art_page(uintptr_t addr) {
   }
 
   memcpy((void *)page, backup, pagesize);
-  jni_hook_list[jni_hook_list_count++] = (struct jni_hook_entry){ .orig = page, .backup = (uintptr_t)backup };
+  jni_hook_list[jni_hook_list_count++] = (struct jni_hook_entry){ .orig = page, .backup = (uintptr_t)backup, .prot = prot };
 }
 
 static bool can_hook_jni = false;
@@ -526,13 +563,21 @@ void hook_jni_methods(JNIEnv *env, const char *clz, JNINativeMethod *methods, in
 
 /* INFO: Sync non-ReZygisk ART mutations into backup so forked children/USAPs inherit
            an up-to-date page. */
-static void sync_art_pages(void) {
-  if (!jni_hook_list_count) return;
+static bool sync_art_pages(void) {
+  if (!jni_hook_list_count) return true;
 
   size_t pagesize = (size_t)getpagesize();
+  bool success = true;
 
   for (size_t i = 0; i < jni_hook_list_count; i++) {
     struct jni_hook_entry *entry = &jni_hook_list[i];
+
+    /* The stashed VMA inherits ART's original protection, which may be read-only. */
+    if (mprotect((void *)entry->backup, pagesize, PROT_READ | PROT_WRITE) == -1) {
+      PLOGE("Failed to make ART backup page writable at %p", (void *)entry->backup);
+      success = false;
+      continue;
+    }
 
     for (size_t offset = 0; offset < pagesize; offset += sizeof(uintptr_t)) {
       uintptr_t orig_val = *(uintptr_t *)(entry->orig + offset);
@@ -548,7 +593,15 @@ static void sync_art_pages(void) {
 
       *(uintptr_t *)(entry->backup + offset) = orig_val;
     }
+
+    if (mprotect((void *)entry->backup, pagesize, entry->prot) == -1) {
+      PLOGE("Failed to restore ART backup page protection at %p", (void *)entry->backup);
+      success = false;
+    }
   }
+
+  if (!success) should_unmap_zygisk = false;
+  return success;
 }
 
 /* INFO: Collect candidate libraries across Bionic, ReZygisk, and loaded modules without procfs */
@@ -1482,23 +1535,33 @@ static void rz_cleanup(struct zygisk_context *ctx) {
 
   should_unmap_zygisk = true;
 
-  /* INFO: Restore all ART pages that were stashed by ReZygisk before restoring the JNI hooks. */
-  sync_art_pages();
+  /* INFO: Restore ART pages only after every backup has been synchronized successfully. */
+  bool art_pages_synced = sync_art_pages();
 
   if (jni_hook_list) {
-    size_t pagesize = (size_t)getpagesize();
+    if (!art_pages_synced) {
+      /* Keep all mappings and records alive; ART may still reference Zygisk code. */
+      should_unmap_zygisk = false;
+    } else {
+      size_t pagesize = (size_t)getpagesize();
+      size_t failed_count = 0;
 
-    for (size_t i = 0; i < jni_hook_list_count; i++) {
-      if (mremap((void *)jni_hook_list[i].backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)jni_hook_list[i].orig) == MAP_FAILED) {
-        PLOGE("Failed to restore stashed ART page");
+      for (size_t i = 0; i < jni_hook_list_count; i++) {
+        struct jni_hook_entry entry = jni_hook_list[i];
+        if (mremap((void *)entry.backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)entry.orig) == MAP_FAILED) {
+          PLOGE("Failed to restore stashed ART page at %p", (void *)entry.orig);
+          should_unmap_zygisk = false;
+          jni_hook_list[failed_count++] = entry;
+        }
+      }
 
-        should_unmap_zygisk = false;
+      /* Retain only failed entries; their backup VMAs must remain tracked. */
+      jni_hook_list_count = failed_count;
+      if (failed_count == 0) {
+        free(jni_hook_list);
+        jni_hook_list = NULL;
       }
     }
-
-    free(jni_hook_list);
-    jni_hook_list = NULL;
-    jni_hook_list_count = 0;
   }
 
   for (size_t i = 0; i < ctx->register_info_count; i++) {
