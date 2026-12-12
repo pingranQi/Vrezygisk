@@ -439,17 +439,20 @@ static bool send_module_dir_fd(struct Context *context, size_t index, int client
     return false;
   }
 
-  char module_dir[PATH_MAX];
-  int path_len = snprintf(module_dir, sizeof(module_dir), "%s/%s",
-                           PATH_MODULES_DIR, context->modules[index].name);
-  if (path_len < 0 || (size_t)path_len >= sizeof(module_dir)) {
+  int modules_fd = open(PATH_MODULES_DIR,
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (modules_fd == -1) {
     pthread_mutex_unlock(&context->companion_lock);
     write_uint8_t(client_fd, 0);
     return false;
   }
 
-  int dir_fd = open(module_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  int dir_fd = openat(modules_fd, context->modules[index].name,
+                      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  int saved_errno = errno;
+  close(modules_fd);
   if (dir_fd == -1) {
+    errno = saved_errno;
     pthread_mutex_unlock(&context->companion_lock);
     write_uint8_t(client_fd, 0);
     return false;
