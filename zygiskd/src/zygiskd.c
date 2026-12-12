@@ -273,7 +273,7 @@ static int create_daemon_socket(void) {
   return unix_listener_from_path(PATH_CP_NAME);
 }
 
-static int spawn_companion(char *restrict argv[], char *restrict name, int lib_fd) {
+static int spawn_companion(char *argv[], char *name, int lib_fd) {
   int sockets[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == -1) {
     LOGE("Failed creating socket pair.");
@@ -439,12 +439,13 @@ static void *companion_request_worker(void *opaque) {
     /* -2 means no companion entry; only -1 is eligible for a retry. */
     if (module->companion == -1) {
       module->companion = spawn_companion(request->argv, module->name, module->lib_fd);
-      if (module->companion >= 0)
+      if (module->companion >= 0) {
         LOGI("Spawned companion for \"%s\": %d", module->name, module->companion);
-      else if (module->companion == -2)
+      } else if (module->companion == -2) {
         LOGI("Module \"%s\" has no companion entry", module->name);
-      else
+      } else {
         LOGE("Failed to spawn companion for \"%s\": %s", module->name, strerror(errno));
+      }
     }
 
     if (module->companion >= 0) {
@@ -471,7 +472,7 @@ static void *companion_request_worker(void *opaque) {
 }
 
 /* WARNING: Dynamic memory based */
-void zygiskd_start(char *restrict argv[]) {
+void zygiskd_start(char *argv[]) {
   /* INFO: When implementation is None or Multiple, it won't set the values
             for the context, causing it to have garbage values. In response
             to that, "= { 0 }" is used to ensure that the values are clean. */
