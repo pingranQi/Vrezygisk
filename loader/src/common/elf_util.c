@@ -817,48 +817,7 @@ ElfW(Addr) getSymbOffset(ElfImg *img, const char *name, unsigned char *sym_type)
       - https://android.googlesource.com/platform/bionic/+/refs/tags/android-16.0.0_r1/libc/include/sys/ifunc.h#74
   */
   #define _IFUNC_ARG_HWCAP (1ULL << 62)
-#elif defined(__riscv)
-  /* INFO: Struct used in Linux RISC-V architecture to probe hardware capabilities.
 
-     SOURCES:
-      - https://android.googlesource.com/platform/bionic/+/refs/tags/android-16.0.0_r1/libc/kernel/uapi/asm-riscv/asm/hwprobe.h#10
-  */
-  struct riscv_hwprobe {
-    int64_t key;
-    uint64_t value;
-  };
-
-  /* INFO: This function is used in the AOSP code to probe hardware capabilities on RISC-V architecture
-             by calling the syscall __NR_riscv_hwprobe and passing the parameters that will filled with
-             the device hardware capabilities.
-
-     SOURCES:
-      - https://android.googlesource.com/platform/bionic/+/refs/tags/android-16.0.0_r1/libc/bionic/vdso.cpp#86
-  */
-  int __riscv_hwprobe(struct riscv_hwprobe *pairs, size_t pair_count, size_t cpu_count, unsigned long *cpus, unsigned flags) {
-    register long a0 __asm__("a0") = (long)pairs;
-    register long a1 __asm__("a1") = pair_count;
-    register long a2 __asm__("a2") = cpu_count;
-    register long a3 __asm__("a3") = (long)cpus;
-    register long a4 __asm__("a4") = flags;
-    register long a7 __asm__("a7") = __NR_riscv_hwprobe;
-
-    __asm__ volatile(
-      "ecall"
-      : "=r"(a0)
-      : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a7)
-    );
-
-    return -a0;
-  }
-
-  /* INFO: This is a function pointer type that points how the signature of the __riscv_hwprobe
-             function is.
-
-     SOURCES:
-      - https://android.googlesource.com/platform/bionic/+/refs/tags/android-16.0.0_r1/libc/include/sys/hwprobe.h#62
-  */
-  typedef int (*__riscv_hwprobe_t)(struct riscv_hwprobe *__pairs, size_t __pair_count, size_t __cpu_count, unsigned long *__cpus, unsigned __flags);
 #endif
 
 /* INFO: GNU ifuncs (indirect functions) are functions that does not execute the code by itself,
@@ -885,18 +844,8 @@ static ElfW(Addr) handle_indirect_symbol(ElfImg *img, ElfW(Off) offset) {
     };
 
     return ((ifunc_resolver_t)resolver_addr)(args._hwcap | _IFUNC_ARG_HWCAP, &args);
-  #elif defined(__arm__)
-      typedef ElfW(Addr) (*ifunc_resolver_t)(unsigned long);
-
-      return ((ifunc_resolver_t)resolver_addr)(getauxval(AT_HWCAP));
-  #elif defined(__riscv)
-    typedef ElfW(Addr) (*ifunc_resolver_t)(uint64_t, __riscv_hwprobe_t, void *);
-
-    return ((ifunc_resolver_t)resolver_addr)(getauxval(AT_HWCAP), __riscv_hwprobe, NULL);
   #else
-    typedef ElfW(Addr) (*ifunc_resolver_t)(void);
-
-    return ((ifunc_resolver_t)resolver_addr)();
+    #error "GNU IFUNC resolver requires AArch64"
   #endif
 }
 
