@@ -271,7 +271,14 @@ bool vexcore_got_offset(const char *path, const char *symbol,
   uint64_t symtab = 0;
   uint64_t strtab = 0;
 
+  if (dyn_off < 0 ||
+      dyn_size % sizeof(Elf64_Dyn) != 0 ||
+      dyn_size > (uint64_t)(file_size - dyn_off)) {
+    goto out;
+  }
+
   uint64_t dyn_entries = dyn_size / sizeof(Elf64_Dyn);
+  bool dynamic_terminated = false;
   for (uint64_t i = 0; i < dyn_entries; i++) {
     int64_t d_off = 0;
     if (!offset_within(file_size, dyn_off, i * sizeof(Elf64_Dyn), &d_off)) goto out;
@@ -279,7 +286,10 @@ bool vexcore_got_offset(const char *path, const char *symbol,
     Elf64_Dyn dyn;
     if (!pread_exact(fd, d_off, &dyn, sizeof(dyn))) goto out;
 
-    if (dyn.d_tag == DT_NULL) break;
+    if (dyn.d_tag == DT_NULL) {
+      dynamic_terminated = true;
+      break;
+    }
 
     switch (dyn.d_tag) {
       case DT_JMPREL: jmprel = dyn.d_un.d_ptr; break;
@@ -291,7 +301,8 @@ bool vexcore_got_offset(const char *path, const char *symbol,
     }
   }
 
-  if (jmprel == 0 || pltrelsz == 0 || symtab == 0 || strtab == 0 ||
+  if (!dynamic_terminated || jmprel == 0 || pltrelsz == 0 ||
+      symtab == 0 || strtab == 0 ||
       (pltrel != DT_REL && pltrel != DT_RELA)) {
     goto out;
   }
@@ -312,6 +323,7 @@ bool vexcore_got_offset(const char *path, const char *symbol,
   uint64_t sym_count_max = sym_extent / sizeof(Elf64_Sym);
 
   uint64_t entry_size = (pltrel == DT_RELA) ? sizeof(Elf64_Rela) : sizeof(Elf64_Rel);
+  if (pltrelsz % entry_size != 0) goto out;
   uint64_t count = pltrelsz / entry_size;
   size_t wanted_len = strlen(symbol);
 
@@ -340,8 +352,9 @@ bool vexcore_got_offset(const char *path, const char *symbol,
     if (!offset_within(file_size, str_off, sym.st_name, &n_off)) break;
 
     char name_buf[VEXCORE_NAME_MAX];
-    memset(name_buf, 0, sizeof(name_buf));
-    if (pread_max(fd, n_off, name_buf, sizeof(name_buf) - 1u) == 0) break;
+    size_t name_read = pread_max(fd, n_off, name_buf, sizeof(name_buf));
+    /* A zero-filled tail is not evidence of an on-disk NUL terminator. */
+    if (name_read <= wanted_len) break;
 
     if (wanted_len < sizeof(name_buf) &&
         memcmp(name_buf, symbol, wanted_len) == 0 &&
