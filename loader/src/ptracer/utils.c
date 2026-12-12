@@ -60,60 +60,20 @@ ssize_t read_proc(int pid, uintptr_t remote_addr, void *buf, size_t len) {
 }
 
 bool get_regs(int pid, struct user_regs_struct *regs) {
-  #if defined(__x86_64__) || defined(__i386__)
-    if (ptrace(PTRACE_GETREGS, pid, 0, regs) == -1) {
-      PLOGE("getregs");
-
-      return false;
-    }
-  #elif defined(__aarch64__) || defined(__arm__)
-    struct iovec iov = {
-      .iov_base = regs,
-      .iov_len = sizeof(struct user_regs_struct),
-    };
-
-    if (ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov) == -1) {
-      PLOGE("GETREGSET failed, trying GETREGS");
-
-      if (ptrace(/* PTRACE_GETREGS */ 12, pid, 0, regs) == -1) {
-        PLOGE("GETREGS");
-
-        return false;
-      }
-
-      return true;
-    }
-  #endif
-
+  struct iovec iov = { .iov_base = regs, .iov_len = sizeof(struct user_regs_struct) };
+  if (ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov) == -1) {
+    PLOGE("PTRACE_GETREGSET");
+    return false;
+  }
   return true;
 }
 
 bool set_regs(int pid, struct user_regs_struct *regs) {
-  #if defined(__x86_64__) || defined(__i386__)
-    if (ptrace(PTRACE_SETREGS, pid, 0, regs) == -1) {
-      PLOGE("setregs");
-
-      return false;
-    }
-  #elif defined(__aarch64__) || defined(__arm__)
-    struct iovec iov = {
-      .iov_base = regs,
-      .iov_len = sizeof(struct user_regs_struct),
-    };
-
-    if (ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov) == -1) {
-      PLOGE("SETREGSET failed, trying SETREGS");
-
-      if (ptrace(/* PTRACE_SETREGS */ 13, pid, 0, regs) == -1) {
-        PLOGE("SETREGS");
-
-        return false;
-      }
-
-      return true;
-    }
-  #endif
-
+  struct iovec iov = { .iov_base = regs, .iov_len = sizeof(struct user_regs_struct) };
+  if (ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov) == -1) {
+    PLOGE("PTRACE_SETREGSET");
+    return false;
+  }
   return true;
 }
 
@@ -211,80 +171,16 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
     LOGV("arg %p", (void *)args[i]);
   }
 
-  #if defined(__x86_64__)
-    if (args_size >= 1) regs->rdi = args[0];
-    if (args_size >= 2) regs->rsi = args[1];
-    if (args_size >= 3) regs->rdx = args[2];
-    if (args_size >= 4) regs->rcx = args[3];
-    if (args_size >= 5) regs->r8 = args[4];
-    if (args_size >= 6) regs->r9 = args[5];
-    if (args_size > 6) {
-      long remain = (args_size - 6L) * sizeof(long);
-      align_stack(regs, remain);
-
-      if (write_proc(pid, (uintptr_t) regs->REG_SP, &args[6], remain) != remain)
-        LOGE("failed to push arguments");
-    }
-
-    regs->REG_SP -= sizeof(long);
-
-    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr))
-      LOGE("failed to write return addr");
-
-    regs->REG_IP = func_addr;
-  #elif defined(__i386__)
-    if (args_size > 0) {
-      long remain = (args_size) * sizeof(long);
-      align_stack(regs, remain);
-
-      if (write_proc(pid, (uintptr_t) regs->REG_SP, args, remain) != remain)
-        LOGE("failed to push arguments");
-    }
-
-    regs->REG_SP -= sizeof(long);
-
-    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr))
-      LOGE("failed to write return addr");
-
-    regs->REG_IP = func_addr;
-  #elif defined(__aarch64__)
-    for (size_t i = 0; i < args_size && i < 8; i++) {
-      regs->regs[i] = args[i];
-    }
-
-    if (args_size > 8) {
-      long remain = (args_size - 8) * sizeof(long);
-      align_stack(regs, remain);
-
-      write_proc(pid, (uintptr_t)regs->REG_SP, &args[8], remain);
-    }
-
-    regs->regs[30] = return_addr;
-    regs->REG_IP = func_addr;
-  #elif defined(__arm__)
-    for (size_t i = 0; i < args_size && i < 4; i++) {
-      regs->uregs[i] = args[i];
-    }
-
-    if (args_size > 4) {
-      long remain = (args_size - 4) * sizeof(long);
-      align_stack(regs, remain);
-
-      write_proc(pid, (uintptr_t)regs->REG_SP, &args[4], remain);
-    }
-
-    regs->uregs[14] = return_addr;
-    regs->REG_IP = func_addr;
-
-    unsigned long CPSR_T_MASK = 1lu << 5;
-
-    if ((regs->REG_IP & 1) != 0) {
-      regs->REG_IP = regs->REG_IP & ~1;
-      regs->uregs[16] = regs->uregs[16] | CPSR_T_MASK;
-    } else {
-      regs->uregs[16] = regs->uregs[16] & ~CPSR_T_MASK;
-    }
-  #endif
+  /* AArch64 procedure-call ABI: x0-x7, remaining arguments on stack. */
+  for (size_t i = 0; i < args_size && i < 8; i++) regs->regs[i] = args[i];
+  if (args_size > 8) {
+    size_t remain = (args_size - 8) * sizeof(long);
+    align_stack(regs, (long)remain);
+    if (write_proc(pid, (uintptr_t)regs->REG_SP, &args[8], remain) != (ssize_t)remain)
+      LOGE("failed to push arguments");
+  }
+  regs->regs[30] = return_addr;
+  regs->REG_IP = func_addr;
 
   if (!set_regs(pid, regs)) {
     LOGE("failed to set regs");
@@ -337,115 +233,40 @@ int fork_dont_care() {
 }
 
 uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map) {
-  /* INFO: Find a syscall instruction (svc #0 on aarch64, svc 0 on arm32,
-           syscall on x86_64, int 0x80 on i386) in executable memory.
-           We search vdso first as it's always present. */
-
-  #if defined(__aarch64__)
-    const uint32_t svc_insn = 0xD4000001; /* svc #0 */
-    const size_t insn_size = 4;
-    const uintptr_t insn_bias = 0;
-  #elif defined(__arm__)
-    const uint16_t thumb_svc_insn = 0xDF00;
-    const uint32_t arm_svc_insn = 0xEF000000;
-  #elif defined(__x86_64__)
-    const uint16_t svc_insn = 0x050F; /* syscall */
-    const size_t insn_size = 2;
-    const uintptr_t insn_bias = 0;
-  #elif defined(__i386__)
-    const uint16_t svc_insn = 0x80CD; /* int 0x80 */
-    const size_t insn_size = 2;
-    const uintptr_t insn_bias = 0;
-  #endif
-
+  const uint32_t svc_insn = 0xD4000001; /* AArch64 svc #0 */
   for (int pass = 0; pass < 2; pass++) {
     bool vdso_only = pass == 0;
-
     for (size_t i = 0; i < remote_map->length; i++) {
-      const struct map_entry  *m = &remote_map->maps[i];
+      const struct map_entry *m = &remote_map->maps[i];
       bool is_vdso = m->path && strstr(m->path, "[vdso]") != NULL;
       size_t region_size = m->end - m->start;
-
       if (!(m->perms & PROT_EXEC) || is_vdso != vdso_only) continue;
-
-      if (region_size > (vdso_only ? 0x10000 : 0x100000))
-        region_size = vdso_only ? 0x10000 : 0x100000;
-
+      if (region_size > (vdso_only ? 0x10000 : 0x100000)) region_size = vdso_only ? 0x10000 : 0x100000;
       uint8_t *buf = malloc(region_size);
       if (!buf) continue;
-
-      if (read_proc(pid, m->start, buf, region_size) != (ssize_t)region_size) {
-        free(buf);
-
-        continue;
-      }
-
-      /* INFO: The binary, in ARM32, might contain either ARM or Thumb instructions
-                 depending of how it was compiled. So, for safety, we included both
-                 as possibilities for the syscall gadget. Thumb instruction set is
-                 different, so take it in consideration too. */
-      #ifdef __arm__
-        for (size_t j = 0; j + sizeof(arm_svc_insn) <= region_size; j += sizeof(uint32_t)) {
-          if (memcmp(buf + j, &arm_svc_insn, sizeof(arm_svc_insn)) != 0) continue;
-
-          LOGD("found ARM syscall gadget in %s at offset 0x%zx", vdso_only ? "vdso" : (m->path ? m->path : "<anon>"), j);
-
+      if (read_proc(pid, m->start, buf, region_size) == (ssize_t)region_size) {
+        for (size_t j = 0; j + sizeof(svc_insn) <= region_size; j += sizeof(svc_insn)) {
+          if (memcmp(buf + j, &svc_insn, sizeof(svc_insn)) != 0) continue;
+          uintptr_t addr = m->start + j;
+          LOGD("found AArch64 syscall gadget in %s at offset 0x%zx", vdso_only ? "vdso" : (m->path ? m->path : "<anon>"), j);
           free(buf);
-
-          return m->start + j;
-        }
-
-        for (size_t j = 0; j + sizeof(thumb_svc_insn) <= region_size; j += sizeof(uint16_t)) {
-          if (memcmp(buf + j, &thumb_svc_insn, sizeof(thumb_svc_insn)) != 0) continue;
-
-          LOGD("found Thumb syscall gadget in %s at offset 0x%zx", vdso_only ? "vdso" : (m->path ? m->path : "<anon>"), j);
-
-          free(buf);
-
-          return m->start + j + 1;
-        }
-      #else
-        for (size_t j = 0; j + insn_size <= region_size; j += insn_size) {
-          if (memcmp(buf + j, &svc_insn, insn_size) != 0) continue;
-
-          uintptr_t addr = m->start + j + insn_bias;
-
-          LOGD("found syscall gadget in %s at offset 0x%zx", vdso_only ? "vdso" : (m->path ? m->path : "<anon>"), j);
-
-          free(buf);
-
           return addr;
         }
-      #endif
-
+      }
       free(buf);
     }
   }
-
-  LOGE("Failed to find syscall gadget in remote process");
-
+  LOGE("Failed to find AArch64 syscall gadget in remote process");
   return 0;
 }
 
-#if defined(__aarch64__)
-  #define TARGET_JUMP_SLOT R_AARCH64_JUMP_SLOT
-#elif defined(__arm__)
-  #define TARGET_JUMP_SLOT R_ARM_JUMP_SLOT
-#elif defined(__x86_64__)
-  #define TARGET_JUMP_SLOT R_X86_64_JUMP_SLOT
-#elif defined(__i386__)
-  #define TARGET_JUMP_SLOT R_386_JMP_SLOT
+#if !defined(__aarch64__) || !defined(__LP64__)
+  #error "ELF GOT parsing requires AArch64 ELF64"
 #endif
-
-#if defined(__LP64__)
-  #define ELFW_R_TYPE(info) ELF64_R_TYPE(info)
-  #define ELFW_R_SYM(info)  ELF64_R_SYM(info)
-  #define EXPECTED_ELFCLASS ELFCLASS64
-#else
-  #define ELFW_R_TYPE(info) ELF32_R_TYPE(info)
-  #define ELFW_R_SYM(info)  ELF32_R_SYM(info)
-  #define EXPECTED_ELFCLASS ELFCLASS32
-#endif
+#define TARGET_JUMP_SLOT R_AARCH64_JUMP_SLOT
+#define ELFW_R_TYPE(info) ELF64_R_TYPE(info)
+#define ELFW_R_SYM(info) ELF64_R_SYM(info)
+#define EXPECTED_ELFCLASS ELFCLASS64
 
 static bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum, ElfW(Addr) vaddr, off_t *out_off) {
   for (int i = 0; i < phnum; i++) {
@@ -850,83 +671,17 @@ long remote_syscall(int pid, struct user_regs_struct *regs, uintptr_t syscall_ga
 
   long ret = -1;
 
-  /* Save tracee's current register state (all architectures) */
+  /* Save and restore the tracee context around an AArch64 syscall. */
   struct user_regs_struct saved_regs;
   if (!get_regs(pid, &saved_regs)) {
     LOGE("Failed to get regs for save");
-
     return -1;
   }
-
-  /* Use *regs as scratch for syscall setup */
-  #if defined(__aarch64__)
-    /* x8 = syscall number, x0-x5 = args */
-    regs->regs[8] = sysnr;
-    for (size_t i = 0; i < 6; i++) {
-      regs->regs[i] = 0;
-    }
-    for (size_t i = 0; i < args_size && i < 6; i++) {
-      regs->regs[i] = args[i];
-    }
-    regs->REG_IP = syscall_gadget;
-    /* INFO: BTYPE so stepping the aarch64 vDSO svc will be accepted by the CPU */
-    regs->pstate &= ~AARCH64_PSTATE_BTYPE_MASK;
-  #elif defined(__arm__)
-    /* r7 = syscall number, r0-r5 = args */
-    regs->uregs[7] = sysnr;
-    for (size_t i = 0; i < 6; i++) {
-      regs->uregs[i] = 0;
-    }
-    for (size_t i = 0; i < args_size && i < 6; i++) {
-      regs->uregs[i] = args[i];
-    }
-    regs->REG_IP = syscall_gadget;
-
-    /* INFO: Handle Thumb mode */
-    unsigned long CPSR_T_MASK = 1lu << 5;
-    if ((syscall_gadget & 1) != 0) {
-      regs->REG_IP = syscall_gadget & ~(uintptr_t)1;
-      regs->uregs[16] |= CPSR_T_MASK;
-    } else {
-      regs->uregs[16] &= ~CPSR_T_MASK;
-    }
-  #elif defined(__x86_64__)
-    /* rax = syscall number, rdi,rsi,rdx,r10,r8,r9 = args */
-    regs->REG_SYSNR = sysnr;
-    regs->rax = sysnr;
-    regs->rdi = 0;
-    regs->rsi = 0;
-    regs->rdx = 0;
-    regs->r10 = 0;
-    regs->r8 = 0;
-    regs->r9 = 0;
-
-    if (args_size >= 1) regs->rdi = args[0];
-    if (args_size >= 2) regs->rsi = args[1];
-    if (args_size >= 3) regs->rdx = args[2];
-    if (args_size >= 4) regs->r10 = args[3];
-    if (args_size >= 5) regs->r8 = args[4];
-    if (args_size >= 6) regs->r9 = args[5];
-    regs->REG_IP = syscall_gadget;
-  #elif defined(__i386__)
-    /* eax = syscall number, ebx,ecx,edx,esi,edi,ebp = args */
-    regs->REG_SYSNR = sysnr;
-    regs->eax = sysnr;
-    regs->ebx = 0;
-    regs->ecx = 0;
-    regs->edx = 0;
-    regs->esi = 0;
-    regs->edi = 0;
-    regs->ebp = 0;
-
-    if (args_size >= 1) regs->ebx = args[0];
-    if (args_size >= 2) regs->ecx = args[1];
-    if (args_size >= 3) regs->edx = args[2];
-    if (args_size >= 4) regs->esi = args[3];
-    if (args_size >= 5) regs->edi = args[4];
-    if (args_size >= 6) regs->ebp = args[5];
-    regs->REG_IP = syscall_gadget;
-  #endif
+  regs->REG_SYSNR = sysnr;
+  for (size_t i = 0; i < 6; i++) regs->regs[i] = 0;
+  for (size_t i = 0; i < args_size && i < 6; i++) regs->regs[i] = args[i];
+  regs->REG_IP = syscall_gadget;
+  regs->pstate &= ~AARCH64_PSTATE_BTYPE_MASK;
 
   if (!set_regs(pid, regs)) {
     LOGE("Failed to set regs for syscall");
@@ -984,17 +739,10 @@ void tracee_skip_syscall(int pid) {
     exit(1);
   }
 
-  /* INFO: It might not work, don't check for error */
-  #if defined(__aarch64__)
-    int sysnr = -1;
-    struct iovec iov = {
-      .iov_base = &sysnr,
-      .iov_len = sizeof(int),
-    };
-    ptrace(PTRACE_SETREGSET, pid, NT_ARM_SYSTEM_CALL, &iov);
-  #elif defined(__arm__)
-    ptrace(PTRACE_SET_SYSCALL, pid, 0, (void *) -1);
-  #endif
+  /* AArch64 syscall number is also exposed through NT_ARM_SYSTEM_CALL. */
+  int sysnr = -1;
+  struct iovec iov = { .iov_base = &sysnr, .iov_len = sizeof(sysnr) };
+  ptrace(PTRACE_SETREGSET, pid, NT_ARM_SYSTEM_CALL, &iov);
 }
 
 void wait_for_trace(int pid, int *status, int flags) {
