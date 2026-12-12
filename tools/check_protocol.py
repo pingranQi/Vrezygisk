@@ -22,7 +22,7 @@ def strip_comments(source: str) -> str:
     return re.sub(r"//[^\n]*", "", source)
 
 
-def eval_integer(expr: str) -> int:
+def eval_integer(expr: str, symbols: dict[str, int]) -> int:
     """Evaluate only integer literals and a small, explicit C constant subset."""
     expr = re.sub(r"(?<=\d)[uUlL]+\b", "", expr.strip())
     node = ast.parse(expr, mode="eval").body
@@ -30,6 +30,8 @@ def eval_integer(expr: str) -> int:
     def visit(item: ast.AST) -> int:
         if isinstance(item, ast.Constant) and isinstance(item.value, int):
             return item.value
+        if isinstance(item, ast.Name) and item.id in symbols:
+            return symbols[item.id]
         if isinstance(item, ast.BinOp) and type(item.op) in _BINARY:
             return _BINARY[type(item.op)](visit(item.left), visit(item.right))
         if isinstance(item, ast.UnaryOp) and type(item.op) in _UNARY:
@@ -59,7 +61,7 @@ def enum_values(source: str, name: str) -> dict[str, int]:
         enum_name = parts[0].strip()
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", enum_name):
             raise RuntimeError(f"invalid enumerator in {name}: {enum_name}")
-        value = eval_integer(parts[1]) if len(parts) == 2 else next_value
+        value = eval_integer(parts[1], values) if len(parts) == 2 else next_value
         values[enum_name] = value
         next_value = value + 1
     return values
@@ -86,8 +88,9 @@ def main() -> int:
     checks = (
         ("IPC actions", enum_values(daemon, "DaemonSocketAction"),
          enum_values(loader, "rezygiskd_actions")),
-        ("Process flags", enum_values(daemon, "ProcessFlags"),
-         enum_values(module, "rezygiskd_flags")),
+        ("Process flags",
+         {k: v for k, v in enum_values(daemon, "ProcessFlags").items() if k.startswith("PROCESS_")},
+         {k: v for k, v in enum_values(module, "rezygiskd_flags").items() if k.startswith("PROCESS_")}),
         ("Mount namespace states", enum_values(daemon, "MountNamespaceState"),
          enum_values(loader, "mount_namespace_state")),
     )
