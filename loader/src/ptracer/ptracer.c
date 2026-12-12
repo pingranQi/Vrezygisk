@@ -73,6 +73,14 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
     return false;
   }
 
+  /* INFO: Read the stale ptrace_message left by earlier ptrace event stops. */
+  unsigned long ptrace_msg = 0;
+  if (ptrace(PTRACE_GETEVENTMSG, pid, 0, &ptrace_msg) == -1) {
+    PLOGE("Failed to get ptrace message");
+    return false;
+  }
+  LOGD("ptrace message: %lu", ptrace_msg);
+
   struct user_regs_struct regs = { 0 };
   if (!get_regs(pid, &regs)) {
     LOGE("Failed to get regs after GOT break");
@@ -125,12 +133,14 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   free_maps(local_map);
   free_maps(map);
 
-  long args[3] = {
+  long args[4] = {
     (long)remote_base,
     (long)remote_size,
-    0
+    0,
+    /* INFO: Clear stale ptrace_message only when it is non-zero. */
+    ptrace_msg != 0 ? 1 : 0
   };
-  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 3);
+  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 4);
 
   bool injector_ok = false;
   #if defined(__arm__)
