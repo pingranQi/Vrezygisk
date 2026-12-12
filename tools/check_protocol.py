@@ -86,6 +86,7 @@ def main() -> int:
     module = (root / "loader/src/injector/module.h").read_text(encoding="utf-8")
     loader_socket = (root / "loader/src/common/socket_utils.c").read_text(encoding="utf-8")
     daemon_utils = (root / "zygiskd/src/utils.c").read_text(encoding="utf-8")
+    daemon_main = (root / "zygiskd/src/zygiskd.c").read_text(encoding="utf-8")
 
     checks = (
         ("IPC actions", enum_values(daemon, "DaemonSocketAction"),
@@ -99,6 +100,8 @@ def main() -> int:
     abi_checks = (
         ("loader LP64 size_t assertion", "#if SIZE_MAX != UINT64_MAX" in loader_socket),
         ("daemon LP64 size_t assertion", "#if SIZE_MAX != UINT64_MAX" in daemon_utils),
+        ("controller header wire layout", "rzd_msg_header_wire_layout" in daemon_main),
+        ("controller info wire layout", "rzd_info_payload_wire_layout" in daemon_main),
     )
     for label, ok in abi_checks:
         if not ok:
