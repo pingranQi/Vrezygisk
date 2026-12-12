@@ -888,10 +888,8 @@ void *getSymbValueByPrefix(ElfImg *img, const char *prefix) {
 
 /* ELF64 PLT relocation lookup imported from VexZygisk's bounded vexcore. */
 bool getGotOffset(const char *elf, const char *symbol, uint64_t *bias, uint64_t *got_offset) {
-#if defined(__LP64__)
-  return vexcore_got_offset(elf, symbol, bias, got_offset);
-#else
-  (void)elf; (void)symbol; (void)bias; (void)got_offset;
-  return false;
+#if !defined(__aarch64__) || !defined(__LP64__)
+  #error "GOT lookup requires AArch64 ELF64"
 #endif
+  return vexcore_got_offset(elf, symbol, bias, got_offset);
 }
