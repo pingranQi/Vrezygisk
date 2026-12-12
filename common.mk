@@ -1,7 +1,7 @@
 ROOT_DIR ?= .
 BUILD_TYPE ?= debug
 API_LEVEL ?= 25
-override ARCHS := arm64-v8a
+# ARM64-only target; no multi-ABI build matrix.
 override ARCH := arm64-v8a
 
 VER_NAME ?= v1.0.0
