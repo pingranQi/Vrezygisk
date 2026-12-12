@@ -918,7 +918,7 @@ static bool update_status(const char *message) {
     FILE *json = open_status_file(json_path, json_tmp, sizeof(json_tmp));
     if (json == NULL) { PLOGE("failed to open state.json"); return false; }
     fprintf(json, "{\n  \"root\": \"%s\",\n", environment_information64.root_impl);
-    fprintf(json, "  \"monitor\": {\n    \"state\": %d", tracing_state);
+    fprintf(json, "  \"monitor\": {\n    \"state\": \"%d\"", tracing_state);
     if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\"", monitor_stop_reason);
     fprintf(json, "\n  }");
     if (status64.supported) {
