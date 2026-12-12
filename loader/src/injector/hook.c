@@ -1672,61 +1672,85 @@ static bool hook_unregister(const char *lib_name, const char *symbol, bool is_pr
   return true;
 }
 
-#define PLT_HOOK_REGISTER_SYM(LIB, SYM, NAME, IS_PREFIX)                       \
-  hook_register(LIB, SYM, IS_PREFIX, (void *)new_##NAME, (void **)&old_##NAME)
+struct builtin_hook {
+  const char *library;
+  const char *symbol;
+  void *replacement;
+  void **original;
+  bool prefix;
+};
 
-#define PLT_HOOK_REGISTER(LIB, SYM, IS_PREFIX)     \
-  PLT_HOOK_REGISTER_SYM(LIB, #SYM, SYM, IS_PREFIX)
+/* Keep built-in registration and teardown paired through one descriptor table. */
+static const struct builtin_hook zygote_hooks[] = {
+  { "libandroid_runtime.so", "fork", (void *)new_fork, (void **)&old_fork, false },
+  { "libandroid_runtime.so", "strdup", (void *)new_strdup, (void **)&old_strdup, false },
+  { "libandroid_runtime.so", "property_get", (void *)new_property_get, (void **)&old_property_get, false },
+};
 
-#define PLT_HOOK_UNREGISTER_SYM(LIB, SYM, NAME, IS_PREFIX)   \
-  hook_unregister(LIB, SYM, IS_PREFIX, (void **)&old_##NAME)
+static const struct builtin_hook file_descriptor_hooks[] = {
+  { "libandroid_runtime.so", "_ZNK18FileDescriptorInfo14ReopenOrDetach",
+    (void *)new__ZNK18FileDescriptorInfo14ReopenOrDetach,
+    (void **)&old__ZNK18FileDescriptorInfo14ReopenOrDetach, true },
+  { "libandroid_runtime.so", "_ZNK18FileDescriptorInfo10ReopenFile",
+    (void *)new__ZNK18FileDescriptorInfo10ReopenFile,
+    (void **)&old__ZNK18FileDescriptorInfo10ReopenFile, true },
+};
 
-#define PLT_HOOK_UNREGISTER(LIB, SYM, IS_PREFIX)     \
-  PLT_HOOK_UNREGISTER_SYM(LIB, #SYM, SYM, IS_PREFIX)
+static const struct builtin_hook art_hooks[] = {
+  { "libart.so", "pthread_attr_setstacksize",
+    (void *)new_pthread_attr_setstacksize,
+    (void **)&old_pthread_attr_setstacksize, false },
+};
+
+static bool apply_hook_table(const struct builtin_hook *hooks, size_t count, bool install) {
+  bool success = true;
+  for (size_t i = 0; i < count; ++i) {
+    const struct builtin_hook *hook = &hooks[i];
+    bool ok = install
+      ? hook_register(hook->library, hook->symbol, hook->prefix,
+                      hook->replacement, hook->original)
+      : hook_unregister(hook->library, hook->symbol, hook->prefix,
+                        hook->original);
+    if (!ok) success = false;
+  }
+  return success;
+}
 
 void hook_functions(void) {
   plti_init(&plti_ctx);
-
   plti_add_lib(&plti_ctx, "libandroid_runtime.so");
 
-  PLT_HOOK_REGISTER("libandroid_runtime.so", fork, false);
-  PLT_HOOK_REGISTER("libandroid_runtime.so", strdup, false);
-  PLT_HOOK_REGISTER("libandroid_runtime.so", property_get, false);
-
-  if (!PLT_HOOK_REGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo14ReopenOrDetach, true))
-    PLT_HOOK_REGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo10ReopenFile, true);
+  apply_hook_table(zygote_hooks, sizeof(zygote_hooks) / sizeof(zygote_hooks[0]), true);
+  if (!apply_hook_table(&file_descriptor_hooks[0], 1, true))
+    apply_hook_table(&file_descriptor_hooks[1], 1, true);
 }
 
 static void hook_unloader(void) {
   if (!plti_add_lib(&plti_ctx, "libart.so")) {
     LOGE("Failed to add libart.so to PLTI");
-
     return;
   }
 
-  PLT_HOOK_REGISTER("libart.so", pthread_attr_setstacksize, false);
-
-  PLT_HOOK_UNREGISTER("libandroid_runtime.so", property_get, false);
+  apply_hook_table(art_hooks, sizeof(art_hooks) / sizeof(art_hooks[0]), true);
+  /* The property hook only coordinates the ART-loaded transition. */
+  apply_hook_table(&zygote_hooks[2], 1, false);
 
   /* INFO: Load modules early on (before system server fork) to spread through all Zygotes */
-  if (!load_modules_only()) {
-    LOGE("Failed to load modules in hook_unloader");
-  }
-
+  if (!load_modules_only()) LOGE("Failed to load modules in hook_unloader");
   LOGD("ReZygisk unloader hooked successfully");
 }
 
 static void unhook_functions(void) {
-  PLT_HOOK_UNREGISTER("libandroid_runtime.so", fork, false);
-  PLT_HOOK_UNREGISTER("libandroid_runtime.so", strdup, false);
-  if (old__ZNK18FileDescriptorInfo14ReopenOrDetach)
-    PLT_HOOK_UNREGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo14ReopenOrDetach, true);
-  else if (old__ZNK18FileDescriptorInfo10ReopenFile)
-    PLT_HOOK_UNREGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo10ReopenFile, true);
-  else {
-    LOGE("Failed to unregister _ZNK18FileDescriptorInfo14ReopenOrDetach or _ZNK18FileDescriptorInfo10ReopenFile");
+  apply_hook_table(&zygote_hooks[0], 2, false);
 
+  if (old__ZNK18FileDescriptorInfo14ReopenOrDetach)
+    apply_hook_table(&file_descriptor_hooks[0], 1, false);
+  else if (old__ZNK18FileDescriptorInfo10ReopenFile)
+    apply_hook_table(&file_descriptor_hooks[1], 1, false);
+  else {
+    LOGE("Failed to unregister either FileDescriptorInfo hook");
     should_unmap_zygisk = false;
   }
-  PLT_HOOK_UNREGISTER("libart.so", pthread_attr_setstacksize, false);
+
+  apply_hook_table(art_hooks, sizeof(art_hooks) / sizeof(art_hooks[0]), false);
 }
