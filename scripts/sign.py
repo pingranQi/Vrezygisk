@@ -3,7 +3,7 @@
 Signing tool for ReZygisk module.
 
 Implements module signing according to the following scheme:
-  - machikado: per-architecture runtime file signatures
+  - machikado: ARM64 runtime file signature
   - misaki: whole-module signature
   - sha256: per-file SHA-256 hashes
 """
