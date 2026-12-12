@@ -30,11 +30,17 @@ CFLAGS="-D_GNU_SOURCE -std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-poin
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_elf_file_bounds.c" -o "$TMP_DIR/test_elf_file_bounds"
 "$TMP_DIR/test_elf_file_bounds"
 
-# P0: bounds-checked ELF hash lookup and ELF64 PLT/GOT relocation parsing.
-"$CC_BIN" $CFLAGS -I"$ROOT_DIR/loader/src/include" \
+# P0: bounds-checked ELF hash lookup and malformed ELF64 PLT/GOT parsing.
+if "$CC_BIN" $CFLAGS -fsanitize=address,undefined -I"$ROOT_DIR/loader/src/include" \
   "$ROOT_DIR/loader/src/common/vexcore.c" \
-  "$ROOT_DIR/tests/host/test_vexcore.c" -o "$TMP_DIR/test_vexcore"
-"$TMP_DIR/test_vexcore"
+  "$ROOT_DIR/tests/host/test_vexcore.c" -o "$TMP_DIR/test_vexcore" 2>/dev/null; then
+  ASAN_OPTIONS=detect_leaks=1 "$TMP_DIR/test_vexcore"
+else
+  echo "ASan/UBSan unavailable for ELF/GOT tests; using strict build" >&2
+  build_and_run test_vexcore -I"$ROOT_DIR/loader/src/include" \
+    "$ROOT_DIR/loader/src/common/vexcore.c" \
+    "$ROOT_DIR/tests/host/test_vexcore.c"
+fi
 
 # P0: parser fixtures for mountinfo tokenization and escaped paths.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
