@@ -16,6 +16,7 @@
 #include <link.h>
 #include <sys/syscall.h>
 
+#undef SYS_mmap
 #define SYS_mmap __NR_mmap
 
 #include "socket_utils.h"
