@@ -38,7 +38,7 @@ def file_sign_data(name: str, filepath: str) -> bytes:
   return bytes(data)
 
 
-def sign_machikado(module_dir: str, private_key_bytes: bytes, public_key_bytes: bytes):
+def sign_machikado(module_dir: str, sig_name: str, private_key_bytes: bytes, public_key_bytes: bytes):
   """Sign the single ARM64 machikado file."""
 
   root = Path(module_dir)
@@ -159,7 +159,7 @@ def main():
   print("=== Guards the peace of Machikado ===")
 
   # INFO: Sign the single ARM64 machikado artifact
-  sign_machikado(module_dir, private_key_bytes, public_key_bytes)
+  sign_machikado(module_dir, "machikado.arm64", private_key_bytes, public_key_bytes)
 
   # INFO: Compute SHA256 hashes for all files (including machikado)
   compute_sha256_hashes(module_dir)
