@@ -211,8 +211,6 @@ static void load_modules(struct Context *restrict context) {
     context->len++;
   }
 
-  closedir(dir);
-
   /*
    * Load the built-in Treat Wheel plugin last. Its namespace policy must run
    * after third-party module callbacks to retain deterministic precedence.
@@ -240,6 +238,8 @@ static void load_modules(struct Context *restrict context) {
   } else if (errno != ENOENT) {
     LOGW("Skipping built-in Treat Wheel payload: %s", strerror(errno));
   }
+
+  closedir(dir);
 }
 
 static void free_modules(struct Context *restrict context) {
