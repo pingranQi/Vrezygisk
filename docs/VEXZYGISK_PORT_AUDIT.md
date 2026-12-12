@@ -31,7 +31,7 @@ Vrezygisk 当前实现并不落后于 VexZygisk：它有 fork 等价的 maps sna
 - 移植 Vex 的 raw syscall 错误码检测：远程 mmap 对 `-errno`（-1 到 -4095）统一判错，避免只识别 `MAP_FAILED` 而漏掉 `-ENOMEM` 等错误。
 - 移植远程映射失败清理：在 PT_LOAD 映射、BSS 清零、动态信息解析、依赖表分配、relocation 和入口符号解析失败时，关闭远程 fd 并回收整段预留映射。
 - PT_LOAD 数量超过固定权限表容量时明确失败，不再静默跳过权限收尾，避免段保持 RW。
-- 保留 Vrezygisk 自身的 32-bit `mmap2` offset 处理、符号解析和依赖库路径匹配，不引入 Vex 的 ELF64-only cache。
+- ARM64-only loader：使用 `__NR_mmap` 字节偏移和 ELF64/RELA relocation；已移除 `mmap2`、ELF32 及 ARM32/x86 relocation 分支。
 
 CI 已通过 KSU/APatch flavor 的 NDK 构建和 ZIP 布局检查；设备侧仍需验证 constructor 执行和异常恢复。
 
