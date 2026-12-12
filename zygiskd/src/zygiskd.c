@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <pthread.h>
 #include <sys/wait.h>
 
@@ -296,6 +297,17 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
   if (pid > 0) {
     close(companion_fd);
 
+    /* Bound the companion bootstrap handshake; a wedged child must not pin a worker. */
+    struct timeval io_timeout = { .tv_sec = 10, .tv_usec = 0 };
+    if (setsockopt(daemon_fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &io_timeout, sizeof(io_timeout)) == -1 ||
+        setsockopt(daemon_fd, SOL_SOCKET, SO_SNDTIMEO,
+                   &io_timeout, sizeof(io_timeout)) == -1) {
+      LOGE("Failed setting companion handshake timeout: %s", strerror(errno));
+      close(daemon_fd);
+      return -1;
+    }
+
     int status = 0;
     pid_t waited;
     do {
@@ -543,9 +555,18 @@ void zygiskd_start(char *restrict argv[]) {
   struct sigaction sa = { .sa_handler = SIG_IGN };
   sigaction(SIGPIPE, &sa, NULL);
 
-  if (pthread_mutex_init(&context.companion_lock, NULL) != 0 ||
-      pthread_cond_init(&context.companion_idle, NULL) != 0) {
-    LOGE("Failed to initialize companion worker synchronization");
+  int sync_error = pthread_mutex_init(&context.companion_lock, NULL);
+  if (sync_error != 0) {
+    LOGE("Failed to initialize companion mutex: %s", strerror(sync_error));
+    close(socket_fd);
+    free_modules(&context);
+    root_impl_cleanup();
+    return;
+  }
+  sync_error = pthread_cond_init(&context.companion_idle, NULL);
+  if (sync_error != 0) {
+    LOGE("Failed to initialize companion condition: %s", strerror(sync_error));
+    pthread_mutex_destroy(&context.companion_lock);
     close(socket_fd);
     free_modules(&context);
     root_impl_cleanup();
