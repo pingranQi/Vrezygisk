@@ -22,6 +22,7 @@
 
 #include "utils.h"
 #include "mountinfo_parser.h"
+#include "stream_io.h"
 
 bool switch_mount_namespace(pid_t pid) {
   char path[PATH_MAX];
@@ -329,47 +330,15 @@ int read_fd(int fd) {
   return received_fd;
 }
 
-/*
- * SOCK_STREAM does not preserve write boundaries. Complete short transfers and
- * EINTR here while retaining a short count on EOF for the caller's protocol checks.
- */
-static ssize_t write_full(int fd, const void *data, size_t size) {
-  const unsigned char *cursor = data;
-  size_t done = 0;
-
-  while (done < size) {
-    ssize_t n = write(fd, cursor + done, size - done);
-    if (n == -1 && errno == EINTR) continue;
-    if (n <= 0) return done != 0 ? (ssize_t)done : n;
-    done += (size_t)n;
-  }
-
-  return (ssize_t)done;
-}
-
-static ssize_t read_full(int fd, void *data, size_t size) {
-  unsigned char *cursor = data;
-  size_t done = 0;
-
-  while (done < size) {
-    ssize_t n = read(fd, cursor + done, size - done);
-    if (n == -1 && errno == EINTR) continue;
-    if (n <= 0) return done != 0 ? (ssize_t)done : n;
-    done += (size_t)n;
-  }
-
-  return (ssize_t)done;
-}
-
 #define write_func(type)                    \
   ssize_t write_## type(int fd, type val) { \
-    return write_full(fd, &val, sizeof(type)); \
+    return rzd_write_full(fd, &val, sizeof(type)); \
   }
 
 #define read_func(type)                     \
   ssize_t read_## type(int fd, type *val) { \
     if (val == NULL) { errno = EINVAL; return -1; } \
-    return read_full(fd, val, sizeof(type)); \
+    return rzd_read_full(fd, val, sizeof(type)); \
   }
 
 write_func(size_t)
@@ -388,13 +357,13 @@ ssize_t write_string(int fd, const char *restrict str) {
   }
 
   size_t str_len = strlen(str);
-  ssize_t written_bytes = write_full(fd, &str_len, sizeof(str_len));
+  ssize_t written_bytes = rzd_write_full(fd, &str_len, sizeof(str_len));
   if (written_bytes != (ssize_t)sizeof(str_len)) {
     LOGE("Failed to write string length: %zd/%zu bytes.", written_bytes, sizeof(str_len));
     return -1;
   }
 
-  written_bytes = write_full(fd, str, str_len);
+  written_bytes = rzd_write_full(fd, str, str_len);
   if (written_bytes != (ssize_t)str_len) {
     LOGE("Failed to write string: %zd/%zu bytes.", written_bytes, str_len);
     return -1;
@@ -410,7 +379,7 @@ ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
   }
 
   size_t str_len = 0;
-  ssize_t read_bytes = read_full(fd, &str_len, sizeof(str_len));
+  ssize_t read_bytes = rzd_read_full(fd, &str_len, sizeof(str_len));
   if (read_bytes != (ssize_t)sizeof(str_len)) {
     LOGE("Failed to read string length: %zd/%zu bytes.", read_bytes, sizeof(str_len));
     return -1;
@@ -422,7 +391,7 @@ ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
     return -1;
   }
 
-  read_bytes = read_full(fd, buf, str_len);
+  read_bytes = rzd_read_full(fd, buf, str_len);
   if (read_bytes != (ssize_t)str_len) {
     LOGE("Failed to read string: %zd/%zu payload bytes.", read_bytes, str_len);
     return -1;
