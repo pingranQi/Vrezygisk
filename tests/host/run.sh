@@ -16,6 +16,10 @@ build_and_run() {
   "$TMP_DIR/$name"
 }
 
+# P0: daemon SOCK_STREAM helpers complete partial transfers and reject truncated reads.
+"$CC_BIN" $CFLAGS -pthread "$ROOT_DIR/tests/host/test_stream_io.c" -o "$TMP_DIR/test_stream_io"
+"$TMP_DIR/test_stream_io"
+
 # P0: length-prefixed daemon IPC strings reject oversized and truncated frames.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/tests/host" -I"$ROOT_DIR/loader/src/include" \
   "$ROOT_DIR/loader/src/common/socket_utils.c" \
