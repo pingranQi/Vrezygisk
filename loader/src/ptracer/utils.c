@@ -348,14 +348,37 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
 int fork_dont_care() {
   pid_t pid = fork();
 
-  if (pid < 0) PLOGE("fork 1");
-  else if (pid == 0) {
-    pid = fork();
-    if (pid < 0) PLOGE("fork 2");
-    else if (pid > 0) exit(0);
-  } else {
-    int status;
-    waitpid(pid, &status, __WALL);
+  if (pid < 0) {
+    PLOGE("fork 1");
+    return -1;
+  }
+
+  if (pid == 0) {
+    pid_t grandchild = fork();
+    if (grandchild < 0) {
+      PLOGE("fork 2");
+      /* Never fall back into the monitor event loop in the intermediate child. */
+      _exit(1);
+    }
+
+    if (grandchild > 0) _exit(0);
+    return 0;
+  }
+
+  int status = 0;
+  pid_t waited;
+  do {
+    waited = waitpid(pid, &status, __WALL);
+  } while (waited == -1 && errno == EINTR);
+
+  if (waited != pid) {
+    PLOGE("waitpid forked tracer launcher");
+    return -1;
+  }
+
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    LOGE("tracer launcher exited abnormally (status=%d)", status);
+    return -1;
   }
 
   return pid;
