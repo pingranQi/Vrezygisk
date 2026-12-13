@@ -410,10 +410,13 @@ void zygiskd_start(char *restrict argv[]) {
 
   bool first_process = true;
   while (1) {
-    int client_fd = accept4(socket_fd, NULL, NULL, SOCK_CLOEXEC);
+    int client_fd;
+    do {
+      client_fd = accept4(socket_fd, NULL, NULL, SOCK_CLOEXEC);
+    } while (client_fd == -1 && errno == EINTR);
+
     if (client_fd == -1) {
       LOGE("accept: %s", strerror(errno));
-
       break;
     }
 
