@@ -6,33 +6,40 @@ License: AGPL-3.0. The upstream LICENSE and NOTICE are retained in this director
 
 ## Integration
 
-Treat Wheel is built as an internal ReZygisk API v5 module at
-`/data/adb/modules/rezygisk/zygisk/arm64-v8a.so`. The daemon loads it after
-third-party modules, so its mount-namespace decision is applied last. Its
-companion entry is served by the existing ReZygisk companion process.
+Treat Wheel is compiled into the ReZygisk loader (`libzygisk.so`) under
+`loader/src/injector/treat_wheel/`. It no longer ships as a separately
+registered Zygisk module and no longer opens a Treat Wheel companion channel.
+The loader invokes the embedded runtime after third-party pre-specialize
+callbacks and after third-party post-specialize callbacks, preserving the
+former "last module" ordering.
 
-The upstream `/proc/self/maps` parser, maps data structures, maps hiding
-routine, and constructor-time maps scan are deliberately excluded. The plugin
-uses ReZygisk's `DLCLOSE_MODULE_LIBRARY` lifecycle option after post-specialize
-instead of the upstream munmap interception/self-unmap sequence. The plugin is only unloaded after a successful atexit cleanup; if that cleanup is disabled or unavailable, it remains mapped to avoid dangling callbacks.
+The persistent settings file remains at `/data/adb/treat_wheel/state` and is
+copied into the ReZygisk module package. The loader reads it directly in each
+specialized app process. The independent `treat-wheel/` tree is retained as
+the upstream import/reference snapshot and license record; it is not part of
+the normal package build.
 
 ## Ported runtime features
 
 - GSI environment marker cleanup.
-- Zygote mount-entry buffer leak mitigation, with companion cache invalidation keyed to the parent Zygote PID so a Zygote restart cannot reuse a stale Bionic `mntent_line` pointer.
-- ReVanced/Morphe mount cleanup based on each module's `tw_config`.
-- Custom font warm-up through Android Typeface JNI.
+- Zygote mount-entry buffer cleanup performed locally in each specialized process; the cross-process companion pointer cache is no longer required.
+- ReVanced/Morphe mount cleanup based on active modules' `tw_config`, with mount targets read from PID 1 and detached in the target process namespace.
+- Custom font warm-up through Android Typeface JNI, scanning active module font directories in-process.
 - Denylist logic inversion through ReZygisk mount-namespace snapshots.
 - libc atexit registration cleanup before module unload.
 - Linker/Frida trace cleanup using the upstream ELF symbol resolver, including Android 18 linker-name discovery through `dl_iterate_phdr` and the inlined `ProtectedDataGuard::protect_data` path.
 
-## Excluded or not implemented upstream
+## Excluded or not implemented
 
 - Maps parsing and maps hiding are not included.
 - `disable_prop_spoofing` is retained as a compatibility setting only; this
   upstream revision has no property-spoofing execution path.
 - The upstream settings WebUI is not imported. Settings are edited in the
   persistent state file.
+- Companion-side crash checkpointing and status-file transitions were removed;
+  the embedded runtime is part of the resident loader and is not dlclosed per app.
+- `disable_prop_spoofing` remains a compatibility key; this upstream import has
+  no property-spoofing execution path.
 
 ## Configuration
 
@@ -56,14 +63,15 @@ clean full-process test).
 
 - Built for `arm64-v8a`, Android API 25, using Android NDK
   30.0.16248370 and the ReZygisk API v5 layout.
-- The upstream atexit and linker routines depend on private Bionic/linker
-  symbols. Android 18 no longer exports `soinfo::get_realpath()` and inlines
-  Page Data Guard; the imported implementation resolves the linker name from
+- The atexit and linker routines depend on private Bionic/linker symbols.
+  Android 18 no longer exports `soinfo::get_realpath()` and inlines Page Data
+  Guard; the imported implementation resolves the linker name from
   `dl_iterate_phdr`/`link_map` and falls back to `ProtectedDataGuard::protect_data`.
   Unsupported Android builds may still report feature-specific failures;
   validate these routines on each Android release/device family.
-- The mount-entry cache is scoped to the parent Zygote PID. A Zygote restart
-  forces the companion to request a fresh Bionic buffer address and contents.
+- ReVanced/Morphe cleanup uses PID 1's mountinfo as the mount-target reference.
+  ROMs that isolate PID 1 or hide its mountinfo may cause this optional cleanup
+  to skip or report errors; verify on each root implementation and ROM.
 - Custom font loading depends on the platform's private
   `Typeface.nativeWarmUpCache(String)` method.
 - CI compilation/package success is not proof of runtime compatibility on
