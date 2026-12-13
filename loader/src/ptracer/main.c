@@ -6,6 +6,7 @@
 
 #include "daemon.h"
 #include "monitor.h"
+#include "pidfd_utils.h"
 
 int main(int argc, char **argv) {
   printf("The ReZygisk Tracer %s\n\n", ZKSU_VERSION);
@@ -29,10 +30,18 @@ int main(int argc, char **argv) {
         return 2;
       }
 
+      unsigned long long target_starttime = 0;
+      if (!rz_read_proc_starttime((pid_t)pid, &target_starttime)) {
+        fprintf(stderr, "[ReZygisk] Cannot capture target PID identity: %s\n", strerror(errno));
+        return 2;
+      }
+
       if (do_restart) rezygiskd_zygote_restart();
 
       if (!trace_zygote((int)pid)) {
-        kill(pid, SIGKILL);
+        if (!rz_pidfd_signal_checked((pid_t)pid, target_starttime, SIGKILL)) {
+          PLOGW("pidfd signal failed for target %d; refusing unsafe PID-based fallback", (int)pid);
+        }
         return 1;
       }
 
