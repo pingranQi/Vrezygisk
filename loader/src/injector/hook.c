@@ -486,7 +486,26 @@ static bool stash_art_page(uintptr_t addr) {
   }
 
   memcpy((void *)page, backup, pagesize);
-  jni_hook_list[jni_hook_list_count++] = (struct jni_hook_entry){ .orig = page, .backup = (uintptr_t)backup, .prot = prot };
+
+  /* MAP_FIXED starts RW; restore ART's original VMA permissions before publishing the page. */
+  if (mprotect((void *)page, pagesize, prot) == -1) {
+    PLOGE("Failed to restore ART page protection at %p", (void *)page);
+
+    if (mremap(backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)page) == MAP_FAILED) {
+      PLOGE("CRITICAL: Failed to restore original ART page at %p; preserving backup and aborting",
+            (void *)page);
+      /* The backup is the only remaining original page. Never unmap it. */
+      abort();
+    }
+
+    return false;
+  }
+
+  jni_hook_list[jni_hook_list_count++] = (struct jni_hook_entry){
+    .orig = page,
+    .backup = (uintptr_t)backup,
+    .prot = prot
+  };
   return true;
 }
 
