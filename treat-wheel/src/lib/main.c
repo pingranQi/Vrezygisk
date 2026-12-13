@@ -231,6 +231,7 @@ static bool has_crashed = false;
 /* INFO: mnt string caching system */
 static char mnt_string[1024] = { 0 };
 static char *mnt_line = NULL;
+static pid_t mnt_zygote_pid = 0;
 
 /* INFO: RVU system */
 static char **rvx_mounts = NULL;
@@ -609,8 +610,15 @@ void zygisk_companion_entry(int module_fd) {
         pthread_mutex_unlock(&process_states_lock);
       }
     } else if (op == DAEMON_GET_MNT_STRING) {
-      if (mnt_string[0] == '\0') {
-        /* INFO: First process to hide it, so ask to provide the mnt string */
+      pid_t zygote_pid;
+      if (read_loop(module_fd, &zygote_pid, sizeof(zygote_pid)) == -1) {
+        PLOGE("Read zygote_pid");
+
+        goto cleanup;
+      }
+
+      if (mnt_string[0] == '\0' || mnt_zygote_pid != zygote_pid) {
+        /* INFO: Refresh the cached Bionic pointer after every Zygote restart. */
         uint8_t ret_state = 0;
         write_loop(module_fd, &ret_state, sizeof(ret_state));
 
@@ -626,21 +634,20 @@ void zygisk_companion_entry(int module_fd) {
           goto cleanup;
         }
 
+        mnt_zygote_pid = zygote_pid;
         continue;
       }
 
-      /* INFO: Already have the mnt string, just send it */
+      /* INFO: Cache is valid for this Zygote instance. */
       uint8_t ret_state = 1;
       write_loop(module_fd, &ret_state, sizeof(ret_state));
 
-      /* INFO: The address of the mnt line */
       if (write_loop(module_fd, &mnt_line, sizeof(mnt_line)) == -1) {
         PLOGE("Write mnt_line");
 
         goto cleanup;
       }
 
-      /* INFO: The content of the mnt line */
       if (write_loop(module_fd, mnt_string, sizeof(mnt_string)) == -1) {
         PLOGE("Write mnt_string");
 
