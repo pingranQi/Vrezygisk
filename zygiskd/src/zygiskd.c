@@ -327,7 +327,7 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
 
     close(companion_fd);
 
-    exit(1);
+    _exit(1);
   }
 
   _exit(0);
@@ -433,17 +433,16 @@ void zygiskd_start(char *restrict argv[]) {
     uint8_t action8 = 0;
     ssize_t len = read_uint8_t(client_fd, &action8);
     if (len == -1) {
-      LOGE("read: %s", strerror(errno));
+      LOGE("Failed reading request action from client: %s", strerror(errno));
 
+      /* A malformed or interrupted client must not terminate the daemon. */
       close(client_fd);
-
-      break;
+      continue;
     } else if (len == 0) {
-      LOGI("Client disconnected");
+      LOGI("Client disconnected before sending a request");
 
       close(client_fd);
-
-      break;
+      continue;
     }
 
     enum DaemonSocketAction action = (enum DaemonSocketAction)action8;
