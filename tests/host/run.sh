@@ -33,6 +33,10 @@ build_and_run() {
   "$ROOT_DIR/tests/host/test_monitor_event_loop.c" -o "$TMP_DIR/test_monitor_event_loop"
 "$TMP_DIR/test_monitor_event_loop"
 
+# P1: pidfd signaling remains bound to the captured process identity.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_pidfd_utils.c" -o "$TMP_DIR/test_pidfd_utils"
+"$TMP_DIR/test_pidfd_utils"
+
 # P1: /proc/<pid>/stat parser handles ')' and embedded newlines in comm.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_proc_stat.c" -o "$TMP_DIR/test_proc_stat"
 "$TMP_DIR/test_proc_stat"
