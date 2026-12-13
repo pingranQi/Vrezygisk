@@ -25,14 +25,24 @@ int main(int argc, char **argv) {
       char *pid_end = NULL;
       long pid = strtol(argv[2], &pid_end, 10);
       if (errno != 0 || pid_end == argv[2] || *pid_end != '\0' ||
-          pid <= 0 || pid > INT_MAX || !is_arm64_process((pid_t)pid)) {
-        fprintf(stderr, "[ReZygisk] Refusing invalid or non-ARM64 target PID: %s\n", argv[2]);
+          pid <= 0 || pid > INT_MAX) {
+        fprintf(stderr, "[ReZygisk] Refusing invalid target PID: %s\n", argv[2]);
         return 2;
       }
 
       unsigned long long target_starttime = 0;
       if (!rz_read_proc_starttime((pid_t)pid, &target_starttime)) {
         fprintf(stderr, "[ReZygisk] Cannot capture target PID identity: %s\n", strerror(errno));
+        return 2;
+      }
+      if (!is_arm64_process((pid_t)pid)) {
+        fprintf(stderr, "[ReZygisk] Refusing non-ARM64 target PID: %s\n", argv[2]);
+        return 2;
+      }
+      unsigned long long verified_starttime = 0;
+      if (!rz_read_proc_starttime((pid_t)pid, &verified_starttime) ||
+          verified_starttime != target_starttime) {
+        fprintf(stderr, "[ReZygisk] Target PID changed during validation: %s\n", argv[2]);
         return 2;
       }
 
