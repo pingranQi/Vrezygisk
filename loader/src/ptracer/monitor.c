@@ -348,6 +348,7 @@ void rezygiskd_listener_callback() {
 
           free((void *)environment_information->modules);
           environment_information->modules = NULL;
+          environment_information->modules_len = 0;
         }
 
         size_t modules_data_len = (size_t)msg->len - sizeof(struct rzd_info_payload);
