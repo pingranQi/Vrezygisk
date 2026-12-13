@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -45,11 +46,27 @@ void apatch_get_existence(struct root_impl_state *state) {
     return;
   }
 
-  int version = atoi(apatch_version + strlen("apd "));
+  static const char version_prefix[] = "apd ";
+  if (strncmp(apatch_version, version_prefix, sizeof(version_prefix) - 1) != 0) {
+    LOGE("Unexpected APatch version output: %s", apatch_version);
+    state->state = Abnormal;
+    return;
+  }
 
-  if (version == 0) state->state = Abnormal;
-  else if (version >= MIN_APATCH_VERSION && version <= 999999) state->state = Supported;
-  else if (version >= 1 && version <= MIN_APATCH_VERSION - 1) state->state = TooOld;
+  const char *version_text = apatch_version + sizeof(version_prefix) - 1;
+  char *version_end = NULL;
+  errno = 0;
+  long parsed_version = strtol(version_text, &version_end, 10);
+  if (errno != 0 || version_end == version_text || *version_end != '\0' ||
+      parsed_version < 1 || parsed_version > INT_MAX) {
+    LOGE("Invalid APatch version output: %s", apatch_version);
+    state->state = Abnormal;
+    return;
+  }
+
+  int version = (int)parsed_version;
+  if (version >= MIN_APATCH_VERSION && version <= 999999) state->state = Supported;
+  else if (version < MIN_APATCH_VERSION) state->state = TooOld;
   else state->state = Abnormal;
 }
 
