@@ -406,6 +406,13 @@ void rezygiskd_listener_callback() {
           raw_modules = terminator + 1;
         }
 
+        struct rezygiskd_status *daemon_status =
+            msg->cmd == DAEMON64_SET_INFO ? &status64 : &status32;
+        if (daemon_status->daemon_error_info != NULL) {
+          free(daemon_status->daemon_error_info);
+          daemon_status->daemon_error_info = NULL;
+        }
+
         update_status(NULL);
 
         break;
@@ -533,14 +540,13 @@ static bool ensure_daemon_created(bool is_64bit) {
     LOGW("daemon" #abi " pid %d exited: %s", pid, status_str);    \
     status##abi.daemon_running = false;                           \
                                                                   \
-    if (!status##abi.daemon_error_info) {                         \
-      status##abi.daemon_error_info = strdup(status_str);         \
-      if (!status##abi.daemon_error_info) {                       \
-        LOGE("malloc daemon" #abi " error info failed");          \
-                                                                  \
-        return;                                                   \
-      }                                                           \
+    char *new_error_info = strdup(status_str);                \
+    if (!new_error_info) {                                        \
+      LOGE("malloc daemon" #abi " error info failed");            \
+      return;                                                     \
     }                                                             \
+    free(status##abi.daemon_error_info);                          \
+    status##abi.daemon_error_info = new_error_info;               \
                                                                   \
     continue;                                                     \
   }
