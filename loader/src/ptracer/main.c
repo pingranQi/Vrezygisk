@@ -23,10 +23,14 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--restart") == 0) {
           do_restart = true;
         } else if (strcmp(argv[i], "--starttime") == 0 && i + 1 < argc) {
+          if (has_expected_starttime || argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+            fprintf(stderr, "[ReZygisk] Refusing invalid target starttime\\n");
+            return 2;
+          }
           errno = 0;
           char *starttime_end = NULL;
           unsigned long long parsed = strtoull(argv[++i], &starttime_end, 10);
-          if (errno != 0 || starttime_end == argv[i] || *starttime_end != '\0') {
+          if (errno != 0 || starttime_end == argv[i] || *starttime_end != '\0' || parsed == 0) {
             fprintf(stderr, "[ReZygisk] Refusing invalid target starttime\n");
             return 2;
           }
