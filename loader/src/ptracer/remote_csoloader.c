@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <elf.h>
@@ -95,13 +96,56 @@ static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
     return false;
   }
 
-  if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0) {
-    LOGE("Invalid ELF magic");
+  struct stat st;
+  if (fstat(fd, &st) == -1 || st.st_size < 0) {
+    PLOGE("Failed to stat ELF file");
+    return false;
+  }
 
+#if defined(__aarch64__)
+  const uint16_t expected_machine = EM_AARCH64;
+#elif defined(__arm__)
+  const uint16_t expected_machine = EM_ARM;
+#elif defined(__x86_64__)
+  const uint16_t expected_machine = EM_X86_64;
+#elif defined(__i386__)
+  const uint16_t expected_machine = EM_386;
+#else
+  const uint16_t expected_machine = EM_NONE;
+#endif
+
+#if defined(__LP64__)
+  const unsigned char expected_class = ELFCLASS64;
+#else
+  const unsigned char expected_class = ELFCLASS32;
+#endif
+
+  if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 ||
+      eh->e_ident[EI_CLASS] != expected_class ||
+      eh->e_ident[EI_DATA] != ELFDATA2LSB ||
+      eh->e_ident[EI_VERSION] != EV_CURRENT ||
+      eh->e_version != EV_CURRENT ||
+      eh->e_type != ET_DYN ||
+      eh->e_machine != expected_machine ||
+      eh->e_ehsize != sizeof(*eh) ||
+      eh->e_phentsize != sizeof(ElfW(Phdr)) ||
+      eh->e_phnum == 0) {
+    LOGE("Invalid or incompatible ELF header");
+    return false;
+  }
+
+  if (page_size == 0 || (page_size & (page_size - 1)) != 0) {
+    LOGE("Invalid system page size: %zu", page_size);
     return false;
   }
 
   size_t phdr_sz = (size_t)eh->e_phnum * sizeof(ElfW(Phdr));
+  uintmax_t file_size = (uintmax_t)st.st_size;
+  if ((uintmax_t)eh->e_phoff > file_size ||
+      (uintmax_t)phdr_sz > file_size - (uintmax_t)eh->e_phoff) {
+    LOGE("Program header table is outside the ELF file");
+    return false;
+  }
   ElfW(Phdr) *phdr = (ElfW(Phdr) *)malloc(phdr_sz);
   if (!phdr) {
     LOGE("Failed to allocate memory for program headers");
@@ -123,13 +167,31 @@ static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
 
   for (int i = 0; i < eh->e_phnum; i++) {
     if (phdr[i].p_type != PT_LOAD) continue;
+
+    uintmax_t file_offset = (uintmax_t)phdr[i].p_offset;
+    uintmax_t file_bytes = (uintmax_t)phdr[i].p_filesz;
+    uintmax_t memory_bytes = (uintmax_t)phdr[i].p_memsz;
+    uintmax_t virtual_address = (uintmax_t)phdr[i].p_vaddr;
+
+    if (file_bytes > memory_bytes ||
+        file_offset > file_size || file_bytes > file_size - file_offset ||
+        memory_bytes > (uintmax_t)UINTPTR_MAX - virtual_address ||
+        (phdr[i].p_align > 1 &&
+         (((phdr[i].p_align & (phdr[i].p_align - 1)) != 0) ||
+          (phdr[i].p_vaddr % phdr[i].p_align) !=
+              (phdr[i].p_offset % phdr[i].p_align)))) {
+      LOGE("Invalid PT_LOAD segment %d", i);
+      free(phdr);
+      return false;
+    }
+
     if (phdr[i].p_vaddr < lo) lo = phdr[i].p_vaddr;
 
     ElfW(Addr) end = phdr[i].p_vaddr + phdr[i].p_memsz;
     if (end > hi) hi = end;
   }
 
-  if (hi <= lo) {
+  if (hi <= lo || hi > (ElfW(Addr))(UINTPTR_MAX - (page_size - 1))) {
     LOGE("Invalid PT_LOAD segments");
 
     free(phdr);
