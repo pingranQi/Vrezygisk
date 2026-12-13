@@ -1,4 +1,6 @@
 #include <stdlib.h>
+#include <stdio.h>
+#include <signal.h>
 #include <string.h>
 #include <fcntl.h>
 #include <errno.h>
