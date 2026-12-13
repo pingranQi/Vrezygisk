@@ -22,6 +22,7 @@
 #include "monitor_event_loop.h"
 #include "monitor_state.h"
 #include "zygote_targets.h"
+#include "proc_stat.h"
 
 #define SOCKET_NAME "init_monitor"
 
@@ -530,16 +531,6 @@ static bool ensure_daemon_created(bool is_64bit) {
     }                                                                     \
   }
 
-/*
- * Read PPid and starttime from one /proc/<pid>/stat snapshot.
- * The comm field is parenthesized and may contain spaces or ')', so parse
- * only after its final ')'. Fields 3..22 then follow as whitespace tokens.
- */
-struct monitor_proc_stat {
-  pid_t parent;
-  unsigned long long starttime;
-};
-
 static bool monitor_read_proc_stat(pid_t pid, struct monitor_proc_stat *result) {
   char path[64];
   int n = snprintf(path, sizeof(path), "/proc/%d/stat", pid);
@@ -548,42 +539,19 @@ static bool monitor_read_proc_stat(pid_t pid, struct monitor_proc_stat *result) 
   FILE *fp = fopen(path, "r");
   if (fp == NULL) return false;
 
+  /*
+   * comm is a parenthesized field and may contain whitespace, including a
+   * newline. Read the complete proc record instead of stopping at its first
+   * newline as fgets() would.
+   */
   char line[4096];
-  bool read_ok = fgets(line, sizeof(line), fp) != NULL;
+  size_t length = fread(line, 1, sizeof(line) - 1, fp);
+  bool read_ok = !ferror(fp) && feof(fp);
   fclose(fp);
-  if (!read_ok) return false;
+  if (!read_ok || length == sizeof(line) - 1) return false;
+  line[length] = '\0';
 
-  char *right_paren = strrchr(line, ')');
-  if (right_paren == NULL) return false;
-
-  char *saveptr = NULL;
-  char *token = strtok_r(right_paren + 1, " \t\n", &saveptr);
-  long parent = -1;
-  unsigned long long starttime = 0;
-
-  /* Token 0 is field 3 (state); field 22 is token 19. */
-  for (int field = 3; field <= 22; ++field) {
-    if (token == NULL) return false;
-
-    if (field == 4) {
-      char *parse_end = NULL;
-      errno = 0;
-      parent = strtol(token, &parse_end, 10);
-      if (errno != 0 || parse_end == token || *parse_end != '\0' ||
-          parent < 0 || parent > INT_MAX) return false;
-    } else if (field == 22) {
-      char *parse_end = NULL;
-      errno = 0;
-      starttime = strtoull(token, &parse_end, 10);
-      if (errno != 0 || parse_end == token || *parse_end != '\0') return false;
-    }
-
-    token = strtok_r(NULL, " \t\n", &saveptr);
-  }
-
-  result->parent = (pid_t)parent;
-  result->starttime = starttime;
-  return true;
+  return monitor_parse_proc_stat(line, result);
 }
 
 /*
