@@ -56,7 +56,7 @@ void magisk_get_existence(struct root_impl_state *state) {
 
 bool magisk_uid_granted_root(uid_t uid) {
   char sqlite_cmd[256];
-  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "select 1 from policies where uid=%d and policy=2 limit 1", uid);
+  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "select 1 from policies where uid=%u and policy=2 limit 1", (unsigned int)uid);
 
   const char *const argv[] = { "magisk", "--sqlite", sqlite_cmd, NULL };
 
@@ -71,17 +71,36 @@ bool magisk_uid_granted_root(uid_t uid) {
 }
 
 bool magisk_uid_should_umount(const char *const process) {
-  /* INFO: PROCESS_NAME_MAX_LEN already has a +1 for NULL */
-  char sqlite_cmd[59 + PROCESS_NAME_MAX_LEN];
-  /* INFO: Find if process string starts with any data in "process" column */
-  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "SELECT 1 FROM denylist WHERE \"%s\" LIKE process || '%%' LIMIT 1", process);
+  /* Escape process names before embedding them in the SQLite expression. */
+  if (process == NULL) return false;
+
+  size_t process_len = strnlen(process, PROCESS_NAME_MAX_LEN);
+  if (process_len >= PROCESS_NAME_MAX_LEN) {
+    LOGE("Magisk process name exceeds the protocol limit");
+    return false;
+  }
+
+  char escaped[2 * PROCESS_NAME_MAX_LEN + 1];
+  size_t escaped_len = 0;
+  for (size_t i = 0; i < process_len; i++) {
+    if (process[i] == '"') escaped[escaped_len++] = '"';
+    escaped[escaped_len++] = process[i];
+  }
+  escaped[escaped_len] = '\0';
+
+  char sqlite_cmd[128 + sizeof(escaped)];
+  int query_len = snprintf(sqlite_cmd, sizeof(sqlite_cmd),
+      "SELECT 1 FROM denylist WHERE \"%s\" LIKE process || '%%' LIMIT 1", escaped);
+  if (query_len < 0 || (size_t)query_len >= sizeof(sqlite_cmd)) {
+    LOGE("Magisk denylist query exceeds its buffer");
+    return false;
+  }
 
   const char *const argv[] = { "magisk", "--sqlite", sqlite_cmd, NULL };
 
   char result[sizeof("1=1")];
   if (!exec_command(result, sizeof(result), (const char *)path_to_magisk, argv)) {
     LOGE("Failed to execute magisk binary: %s", strerror(errno));
-
     return false;
   }
 
