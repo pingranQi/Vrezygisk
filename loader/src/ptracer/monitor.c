@@ -335,6 +335,11 @@ void rezygiskd_listener_callback() {
         }
 
         struct rzd_info_payload *info = (void *)msg->data;
+        if (memchr(info->impl, '\0', sizeof(info->impl)) == NULL) {
+          LOGE("Invalid unterminated %s root implementation name", daemon_name);
+          break;
+        }
+
         size_t modules_data_len = (size_t)msg->len - sizeof(struct rzd_info_payload);
         if ((size_t)info->modules_count > modules_data_len ||
             (size_t)info->modules_count > SIZE_MAX / sizeof(char *)) {
@@ -391,6 +396,11 @@ void rezygiskd_listener_callback() {
           LOGD("%s module %zu: %s", daemon_name, i, new_info.modules[i]);
 
           raw_modules = terminator + 1;
+        }
+
+        if (valid && raw_modules != end) {
+          LOGE("Unexpected trailing bytes in %s module payload", daemon_name);
+          valid = false;
         }
 
         if (!valid) {
