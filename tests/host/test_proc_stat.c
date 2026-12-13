@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 
 #include "../../loader/src/ptracer/proc_stat.h"
@@ -29,6 +30,19 @@ int main(void) {
   assert(!monitor_parse_proc_stat(truncated, &parsed));
 
   assert(!monitor_parse_proc_stat(valid, NULL));
+
+  /* Cross-check field indexing against the live host procfs record. */
+  FILE *fp = fopen("/proc/self/stat", "r");
+  assert(fp != NULL);
+  char live[4096];
+  size_t length = fread(live, 1, sizeof(live) - 1, fp);
+  assert(!ferror(fp) && feof(fp) && length < sizeof(live) - 1);
+  fclose(fp);
+  live[length] = '\\0';
+  assert(monitor_parse_proc_stat(live, &parsed));
+  assert(parsed.parent == getppid());
+  assert(parsed.starttime > 0);
+
   puts("proc stat parser tests passed");
   return 0;
 }
