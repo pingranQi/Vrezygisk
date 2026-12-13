@@ -38,7 +38,7 @@ int main(void) {
   size_t length = fread(live, 1, sizeof(live) - 1, fp);
   assert(!ferror(fp) && feof(fp) && length < sizeof(live) - 1);
   fclose(fp);
-  live[length] = '\\0';
+  live[length] = '\0';
   assert(monitor_parse_proc_stat(live, &parsed));
   assert(parsed.parent == getppid());
   assert(parsed.starttime > 0);
