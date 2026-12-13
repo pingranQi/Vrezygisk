@@ -307,6 +307,13 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     return false;
   }
 
+  if (dyn_phdr->p_filesz < sizeof(ElfW(Dyn)) ||
+      dyn_phdr->p_filesz % sizeof(ElfW(Dyn)) != 0 ||
+      (uintmax_t)dyn_phdr->p_filesz > SIZE_MAX) {
+    LOGE("Invalid PT_DYNAMIC size");
+    return false;
+  }
+
   out->dyn_off = (off_t)dyn_phdr->p_offset;
   out->dyn_sz = (size_t)dyn_phdr->p_filesz;
 
@@ -338,9 +345,17 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   size_t syment = 0;
 
   size_t needed_count = 0;
+  bool dynamic_terminated = false;
   for (size_t i = 0; i < dyn_count; i++) {
     if (dyn[i].d_tag == DT_NEEDED) needed_count++;
-    if (dyn[i].d_tag == DT_NULL) break;
+    if (dyn[i].d_tag == DT_NULL) {
+      dynamic_terminated = true;
+      break;
+    }
+  }
+  if (!dynamic_terminated) {
+    LOGE("PT_DYNAMIC has no DT_NULL terminator");
+    goto cleanup;
   }
 
   if (needed_count) {
@@ -381,12 +396,25 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     }
   }
 
-  /* INFO: Validate required entries */
+  /* INFO: Validate required entries and table element sizes. */
   if (!syment) syment = sizeof(ElfW(Sym));
 
-  if (!symtab_vaddr || !strtab_vaddr || !strsz) {
-    LOGE("Missing DT_SYMTAB/DT_STRTAB/DT_STRSZ");
+  if (!symtab_vaddr || !strtab_vaddr || !strsz ||
+      syment != sizeof(ElfW(Sym)) || strsz == SIZE_MAX ||
+      rel_sz % sizeof(ElfW(Rel)) != 0 ||
+      rela_sz % sizeof(ElfW(Rela)) != 0 ||
+      (jmprel_sz != 0 && out->pltrel_type != DT_REL && out->pltrel_type != DT_RELA) ||
+      ((rel_vaddr == 0) != (rel_sz == 0)) ||
+      ((rela_vaddr == 0) != (rela_sz == 0)) ||
+      ((jmprel_vaddr == 0) != (jmprel_sz == 0))) {
+    LOGE("Invalid or missing dynamic symbol/relocation table metadata");
+    goto cleanup;
+  }
 
+  if (jmprel_sz != 0 &&
+      ((out->pltrel_type == DT_REL && jmprel_sz % sizeof(ElfW(Rel)) != 0) ||
+       (out->pltrel_type == DT_RELA && jmprel_sz % sizeof(ElfW(Rela)) != 0))) {
+    LOGE("Invalid DT_JMPREL size");
     goto cleanup;
   }
 
@@ -426,6 +454,16 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     out->jmprel_sz = jmprel_sz;
   }
 
+  /* Bound the allocation by the actual ELF file range before allocating. */
+  struct stat file_stat;
+  if (fstat(fd, &file_stat) == -1 || file_stat.st_size < 0 ||
+      out->strtab_off < 0 ||
+      (uintmax_t)out->strtab_off > (uintmax_t)file_stat.st_size ||
+      (uintmax_t)strsz > (uintmax_t)file_stat.st_size - (uintmax_t)out->strtab_off) {
+    LOGE("Dynamic string table is outside the ELF file");
+    goto cleanup;
+  }
+
   /* INFO: Read string table into memory */
   out->strtab = (char *)malloc(strsz + 1);
   if (!out->strtab) {
@@ -443,6 +481,15 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     goto cleanup;
   }
   out->strtab[strsz] = '\0';
+
+  for (size_t i = 0; i < needed_count; i++) {
+    size_t name_offset = needed_str_offsets[i];
+    if (name_offset >= strsz ||
+        memchr(out->strtab + name_offset, '\0', strsz - name_offset) == NULL) {
+      LOGE("Invalid DT_NEEDED string offset");
+      goto cleanup;
+    }
+  }
 
   out->syment = syment;
   out->strsz = strsz;
