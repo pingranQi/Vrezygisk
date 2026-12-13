@@ -752,6 +752,10 @@ void sigchld_listener_callback() {
         if (new_sigchld_process == NULL) {
           PLOGE("realloc sigchld_process");
 
+          /* Do not leave an untracked ptrace child stopped indefinitely on OOM. */
+          if (WIFSTOPPED(sigchld_status) && ptrace(PTRACE_DETACH, pid, 0, 0) == -1)
+            PLOGE("detach untracked process %d after allocation failure", pid);
+
           continue;
         }
         sigchld_process = new_sigchld_process;
