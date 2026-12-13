@@ -49,6 +49,14 @@ int do_zygote_mountinfo_leak_hiding(struct api_table *api_table, JNIEnv *tw_env)
     return 0;
   }
 
+  /* Companion cache is scoped to the current Zygote instance. */
+  pid_t zygote_pid = getppid();
+  if (write_loop(cfd, &zygote_pid, sizeof(zygote_pid)) != (ssize_t)sizeof(zygote_pid)) {
+    PLOGE("ZMLH: Write zygote_pid");
+
+    return 0;
+  }
+
   uint8_t has_mnt_string;
   if (read(cfd, &has_mnt_string, sizeof(has_mnt_string)) == -1) {
     PLOGE("ZMLH: Read has_mnt_string");
