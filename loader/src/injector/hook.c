@@ -1049,7 +1049,7 @@ static int api_connect_companion(void *id) {
     return -1;
   }
 
-  return rezygiskd_connect_companion(DECODE_ID(id));
+  return rezygiskd_connect_companion(zygisk_modules[DECODE_ID(id)].daemon_index);
 }
 
 static void api_set_option(void *id, enum rezygisk_options opt) {
@@ -1085,7 +1085,7 @@ static int api_get_module_dir(void *id) {
     return -1;
   }
 
-  return rezygiskd_get_module_dir(DECODE_ID(id));
+  return rezygiskd_get_module_dir(zygisk_modules[DECODE_ID(id)].daemon_index);
 }
 
 static uint32_t api_get_flags(void) {
@@ -1323,6 +1323,7 @@ static bool load_modules_only(void) {
       continue;
     }
 
+    zygisk_modules[zygisk_module_length].daemon_index = daemon_index;
     zygisk_modules[zygisk_module_length].api.register_module = rezygisk_module_register;
     zygisk_modules[zygisk_module_length].api.impl = ENCODE_ID((void *)zygisk_module_length);
     zygisk_modules[zygisk_module_length].zygisk_module_entry = (void (*)(void *, void *))entry;
