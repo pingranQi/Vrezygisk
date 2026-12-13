@@ -859,46 +859,88 @@ void sigchld_listener_callback() {
             PRE_INJECT_64
 
             if (tracer != NULL) {
+              struct monitor_proc_stat target_stat;
+              if (!monitor_read_proc_stat(pid, &target_stat)) {
+                LOGW("Cannot capture process identity before tracing %d", pid);
+                break;
+              }
+
               LOGD("Stopping %d (program: %s, tracer: %s)", pid, program, tracer);
 
-              kill(pid, SIGSTOP);
-              ptrace(PTRACE_CONT, pid, 0, 0);
-              waitpid(pid, &sigchld_status, __WALL);
+              if (kill(pid, SIGSTOP) == -1) {
+                PLOGE("SIGSTOP target %d", pid);
+                break;
+              }
+              if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
+                PLOGE("PTRACE_CONT target %d before tracer handoff", pid);
+                break;
+              }
 
-              if (!STOPPED_WITH(SIGSTOP, 0)) {
-                LOGE("Failed to stop process %d", pid);
+              pid_t waited;
+              do {
+                waited = waitpid(pid, &sigchld_status, __WALL);
+              } while (waited == -1 && errno == EINTR);
 
+              if (waited != pid || !STOPPED_WITH(SIGSTOP, 0)) {
+                LOGE("Failed to stop process %d for tracer handoff", pid);
+                if (waited == pid && WIFSTOPPED(sigchld_status) &&
+                    ptrace(PTRACE_DETACH, pid, 0, WSTOPSIG(sigchld_status)) == -1) {
+                  PLOGE("detach process %d after unexpected stop", pid);
+                }
+                break;
+              }
+
+              struct monitor_proc_stat stopped_stat;
+              if (!monitor_read_proc_stat(pid, &stopped_stat) ||
+                  stopped_stat.starttime != target_stat.starttime) {
+                LOGW("Process %d changed identity before tracer handoff", pid);
+                if (ptrace(PTRACE_DETACH, pid, 0, SIGCONT) == -1)
+                  PLOGE("detach changed process %d", pid);
                 break;
               }
 
               LOGD("Detaching %d", pid);
-              ptrace(PTRACE_DETACH, pid, 0, SIGSTOP);
+              if (ptrace(PTRACE_DETACH, pid, 0, SIGSTOP) == -1) {
+                PLOGE("PTRACE_DETACH target %d before tracer handoff", pid);
+                if (errno != ESRCH && ptrace(PTRACE_CONT, pid, 0, SIGCONT) == -1)
+                  PLOGE("resume target %d after detach failure", pid);
+                break;
+              }
 
               {
+                char pid_str[32];
+                char starttime_str[32];
+                snprintf(pid_str, sizeof(pid_str), "%d", pid);
+                snprintf(starttime_str, sizeof(starttime_str), "%llu",
+                         target_stat.starttime);
+
                 sigchld_status = 0;
                 int p = fork_dont_care();
 
                 if (p == 0) {
-                  char pid_str[32];
-                  sprintf(pid_str, "%d", pid);
-
                   LOGI("exec tracer command: %s trace %s", tracer, pid_str);
 
-                  /* INFO: Only restart companions if it's not the first time */
+                  /* INFO: Only restart companions if it's not the first time. */
                   if (zygote_program_is_primary(program) && count_zygote64 > 1) {
-                    execl(tracer, basename(tracer), "trace", pid_str, "--restart", NULL);
+                    execl(tracer, basename(tracer), "trace", pid_str,
+                          "--starttime", starttime_str, "--restart", NULL);
                   } else {
-                    execl(tracer, basename(tracer), "trace", pid_str, NULL);
+                    execl(tracer, basename(tracer), "trace", pid_str,
+                          "--starttime", starttime_str, NULL);
                   }
 
                   PLOGE("exec");
-
-                  kill(pid, SIGKILL);
-                  exit(1);
+                  if (!rz_pidfd_signal_checked(pid, target_stat.starttime, SIGKILL)) {
+                    LOGW("Cannot safely terminate failed tracer target %d: %s",
+                         pid, strerror(errno));
+                  }
+                  _exit(1);
                 } else if (p == -1) {
                   PLOGE("fork");
-
-                  kill(pid, SIGKILL);
+                  if (!rz_pidfd_signal_checked(pid, target_stat.starttime, SIGKILL)) {
+                    LOGW("Cannot safely terminate target %d after tracer fork failure: %s",
+                         pid, strerror(errno));
+                  }
                 }
               }
             }
