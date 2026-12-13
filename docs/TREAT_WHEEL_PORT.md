@@ -1,7 +1,7 @@
 # Treat Wheel feature port
 
 Upstream: https://github.com/PerformanC/Treat-Wheel-Zygisk  
-Imported revision: `34267f63ed5b141e363f0c71b862a428494d5b01` (plus `3088ae139c3bc72d364f6af86d66646bdcf7e20c`)  
+Imported revision: `2db040a5d0983789bb1a2adbb641f57472e1c106` (includes `f45e7dfbff1264fd41426641cf616fe9c10e5ac3` and `34267f63ed5b141e363f0c71b862a428494d5b01`)  
 License: AGPL-3.0. The upstream LICENSE and NOTICE are retained in this directory.
 
 ## Integration
@@ -24,7 +24,8 @@ instead of the upstream munmap interception/self-unmap sequence. The plugin is o
 - Custom font warm-up through Android Typeface JNI.
 - Denylist logic inversion through ReZygisk mount-namespace snapshots.
 - libc atexit registration cleanup before module unload.
-- Linker/Frida trace cleanup using the upstream ELF symbol resolver.
+- Linker/Frida trace cleanup using the upstream ELF symbol resolver, including the Android 18 `link_map` realpath and `ProtectedDataGuard::protect_data` fallback.
+- Zygote mount-entry cache invalidation keyed by the parent Zygote PID, preventing stale Bionic `mntent_line` pointers from surviving a Zygote restart.
 
 ## Excluded or not implemented upstream
 
