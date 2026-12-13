@@ -533,7 +533,10 @@ static bool ensure_daemon_created(bool is_64bit) {
     char *new_error_info = strdup(status_str);                \
     if (!new_error_info) {                                        \
       LOGE("malloc daemon" #abi " error info failed");            \
-      return;                                                     \
+      free(status##abi.daemon_error_info);                         \
+      status##abi.daemon_error_info = NULL;                        \
+      update_status(NULL);                                         \
+      continue;                                                    \
     }                                                             \
     free(status##abi.daemon_error_info);                          \
     status##abi.daemon_error_info = new_error_info;               \
