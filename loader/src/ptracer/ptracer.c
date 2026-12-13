@@ -17,6 +17,7 @@
 
 #include "misc.h"
 #include "utils.h"
+#include "pidfd_utils.h"
 
 #include "remote_csoloader.h"
 
@@ -193,7 +194,13 @@ static bool detach_tracee(int pid, int signal) {
     return false;                             \
   }
 
-bool trace_zygote(int pid) {
+bool trace_zygote(int pid, unsigned long long expected_starttime) {
+  unsigned long long current_starttime = 0;
+  if (!rz_read_proc_starttime((pid_t)pid, &current_starttime) ||
+      current_starttime != expected_starttime) {
+    LOGE("Refusing to trace PID %d whose process identity changed", pid);
+    return false;
+  }
   if (!is_arm64_process((pid_t)pid)) {
     LOGE("Refusing to inject into non-ARM64 process %d", pid);
     return false;
@@ -227,6 +234,18 @@ bool trace_zygote(int pid) {
     char status_str[64];
     parse_status(status, status_str, sizeof(status_str));
     LOGE("Tracee did not enter an initial ptrace-stop: %s", status_str);
+    return false;
+  }
+
+  /*
+   * PTRACE_SEIZE is PID-based. Verify the captured starttime after the initial
+   * stop so PID reuse between CLI validation and seize cannot redirect injection.
+   */
+  current_starttime = 0;
+  if (!rz_read_proc_starttime((pid_t)pid, &current_starttime) ||
+      current_starttime != expected_starttime) {
+    LOGE("Tracee PID %d changed identity during PTRACE_SEIZE", pid);
+    (void)detach_tracee(pid, SIGCONT);
     return false;
   }
 
