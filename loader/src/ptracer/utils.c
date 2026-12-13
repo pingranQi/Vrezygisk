@@ -211,6 +211,7 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
     return 0;
   }
 
+  struct user_regs_struct saved_regs = *regs;
   align_stack(regs, 0);
 
   LOGV("calling remote function %" PRIxPTR " args %zu", func_addr, args_size);
@@ -308,6 +309,9 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
 
   if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
     PLOGE("PTRACE_CONT for remote call");
+    *regs = saved_regs;
+    if (!set_regs(pid, regs))
+      LOGE("failed to restore registers after PTRACE_CONT failure");
     return 0;
   }
 
