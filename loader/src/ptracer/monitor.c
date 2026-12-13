@@ -913,9 +913,17 @@ void sigchld_listener_callback() {
 
               if (waited != pid || !STOPPED_WITH(SIGSTOP, 0)) {
                 LOGE("Failed to stop process %d for tracer handoff", pid);
-                if (waited == pid && WIFSTOPPED(sigchld_status) &&
-                    ptrace(PTRACE_DETACH, pid, 0, WSTOPSIG(sigchld_status)) == -1) {
-                  PLOGE("detach process %d after unexpected stop", pid);
+                if (waited == pid && WIFSTOPPED(sigchld_status)) {
+                  int stop_signal = WSTOPSIG(sigchld_status);
+                  if (ptrace(PTRACE_DETACH, pid, 0, stop_signal) == -1) {
+                    int detach_errno = errno;
+                    LOGE("detach process %d after unexpected stop failed: %s",
+                         pid, strerror(detach_errno));
+                    if (detach_errno != ESRCH &&
+                        ptrace(PTRACE_CONT, pid, 0, stop_signal) == -1) {
+                      PLOGE("resume process %d after detach failure", pid);
+                    }
+                  }
                 }
                 break;
               }
@@ -931,9 +939,13 @@ void sigchld_listener_callback() {
 
               LOGD("Detaching %d", pid);
               if (ptrace(PTRACE_DETACH, pid, 0, SIGSTOP) == -1) {
-                PLOGE("PTRACE_DETACH target %d before tracer handoff", pid);
-                if (errno != ESRCH && ptrace(PTRACE_CONT, pid, 0, SIGCONT) == -1)
+                int detach_errno = errno;
+                LOGE("PTRACE_DETACH target %d before tracer handoff failed: %s",
+                     pid, strerror(detach_errno));
+                if (detach_errno != ESRCH &&
+                    ptrace(PTRACE_CONT, pid, 0, SIGCONT) == -1) {
                   PLOGE("resume target %d after detach failure", pid);
+                }
                 break;
               }
 
