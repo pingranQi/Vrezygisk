@@ -573,6 +573,34 @@ static bool ensure_daemon_created(bool is_64bit) {
     }                                                                     \
   }
 
+/*
+ * If launching the replacement tracer fails, the detached Zygote is still
+ * job-control stopped. Prefer pidfd; on kernels without pidfd, a final
+ * starttime check followed by SIGCONT is a non-destructive recovery fallback.
+ */
+static void resume_failed_tracer_target(pid_t pid,
+                                        unsigned long long expected_starttime) {
+  if (rz_pidfd_signal_checked(pid, expected_starttime, SIGCONT)) return;
+
+  int signal_errno = errno;
+  if (signal_errno != ENOSYS && signal_errno != EPERM) {
+    LOGW("Cannot resume failed tracer target %d through pidfd: %s",
+         pid, strerror(signal_errno));
+    return;
+  }
+
+  unsigned long long current_starttime = 0;
+  if (!rz_read_proc_starttime(pid, &current_starttime) ||
+      current_starttime != expected_starttime) {
+    LOGW("Refusing SIGCONT fallback for changed tracer target %d", pid);
+    return;
+  }
+
+  if (kill(pid, SIGCONT) == -1) {
+    PLOGE("SIGCONT fallback for tracer target %d", pid);
+  }
+}
+
 static bool monitor_read_proc_stat(pid_t pid, struct monitor_proc_stat *result) {
   char path[64];
   int n = snprintf(path, sizeof(path), "/proc/%d/stat", pid);
@@ -873,6 +901,8 @@ void sigchld_listener_callback() {
               }
               if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
                 PLOGE("PTRACE_CONT target %d before tracer handoff", pid);
+                if (ptrace(PTRACE_DETACH, pid, 0, SIGCONT) == -1)
+                  PLOGE("detach target %d after continue failure", pid);
                 break;
               }
 
@@ -930,17 +960,11 @@ void sigchld_listener_callback() {
                   }
 
                   PLOGE("exec");
-                  if (!rz_pidfd_signal_checked(pid, target_stat.starttime, SIGKILL)) {
-                    LOGW("Cannot safely terminate failed tracer target %d: %s",
-                         pid, strerror(errno));
-                  }
+                  resume_failed_tracer_target(pid, target_stat.starttime);
                   _exit(1);
                 } else if (p == -1) {
                   PLOGE("fork");
-                  if (!rz_pidfd_signal_checked(pid, target_stat.starttime, SIGKILL)) {
-                    LOGW("Cannot safely terminate target %d after tracer fork failure: %s",
-                         pid, strerror(errno));
-                  }
+                  resume_failed_tracer_target(pid, target_stat.starttime);
                 }
               }
             }
