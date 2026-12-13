@@ -87,7 +87,7 @@ void set_socket_create_context(const char *restrict context) {
 
     if (fwrite(context, 1, strlen(context), sockcreate) != strlen(context)) {
       LOGE("Failed to write to tid sockcreate with %d: %s", errno, strerror(errno));
-
+      fclose(sockcreate);
       return;
     }
 
@@ -95,6 +95,11 @@ void set_socket_create_context(const char *restrict context) {
 }
 
 static bool get_current_attr(char *restrict output, size_t size) {
+  if (output == NULL || size == 0) {
+    errno = EINVAL;
+    return false;
+  }
+
   FILE *current = fopen("/proc/self/attr/current", "r");
   if (current == NULL) {
     LOGE("fopen: %s", strerror(errno));
@@ -102,7 +107,7 @@ static bool get_current_attr(char *restrict output, size_t size) {
     return false;
   }
 
-  size_t ret = fread(output, 1, size, current);
+  size_t ret = fread(output, 1, size - 1, current);
   if (ferror(current)) {
     LOGE("fread: %s", strerror(errno));
 
