@@ -476,6 +476,15 @@ static bool file_range_valid(off_t file_size, uint64_t offset, uint64_t length) 
   return length <= (uint64_t)file_size - offset;
 }
 
+static bool elf_size_fits_size_t(ElfW(Xword) value) {
+#if SIZE_MAX < UINT64_MAX
+  return value <= SIZE_MAX;
+#else
+  (void)value;
+  return true;
+#endif
+}
+
 static bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum,
                              ElfW(Addr) vaddr, size_t length,
                              off_t file_size, off_t *out_off) {
@@ -554,7 +563,6 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
       eh.e_ehsize != sizeof(ElfW(Ehdr)) ||
       eh.e_phentsize != sizeof(ElfW(Phdr)) ||
       eh.e_phnum == 0 ||
-      eh.e_phnum > SIZE_MAX / sizeof(ElfW(Phdr)) ||
       !file_range_valid(st.st_size, eh.e_phoff,
                         (uint64_t)eh.e_phnum * sizeof(ElfW(Phdr)))) {
     LOGE("Invalid ELF header or program-header range in %s", elf_path);
@@ -594,7 +602,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
   if (!have_dynamic || dyn_size == 0 || dyn_size % sizeof(ElfW(Dyn)) != 0 ||
       min_vaddr == (ElfW(Addr))-1 ||
-      dyn_size > SIZE_MAX) {
+      !elf_size_fits_size_t(dyn_size)) {
     LOGE("Invalid PT_DYNAMIC or PT_LOAD segments in %s", elf_path);
     goto cleanup;
   }
@@ -645,7 +653,8 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   }
 
   size_t entsz = pltrel == DT_REL ? sizeof(ElfW(Rel)) : sizeof(ElfW(Rela));
-  if (pltrelsz > SIZE_MAX || pltrelsz % entsz != 0 || strsz > SIZE_MAX) {
+  if (!elf_size_fits_size_t(pltrelsz) || pltrelsz % entsz != 0 ||
+      !elf_size_fits_size_t(strsz)) {
     LOGE("Invalid relocation or string-table size in %s", elf_path);
     goto cleanup;
   }
