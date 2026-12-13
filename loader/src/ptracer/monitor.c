@@ -660,8 +660,8 @@ static void respawn_stale_zygote(void) {
   LOGW("late-load: restarting earliest existing ARM64 zygote pid %d (starttime %llu) so init can create an injectable instance",
        stale_zygote, stale_starttime);
   if (!rz_pidfd_signal_checked(stale_zygote, stale_starttime, SIGKILL)) {
-    PLOGW("pidfd signal failed for late-load zygote %d; refusing unsafe PID-based fallback",
-          stale_zygote);
+    LOGW("pidfd signal failed for late-load zygote %d; refusing unsafe PID-based fallback: %s",
+         stale_zygote, strerror(errno));
   }
 }
 
