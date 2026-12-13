@@ -302,7 +302,7 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
 
     close(companion_fd);
 
-    exit(1);
+    _exit(1);
   }
 
   char *process = argv[0];
@@ -330,7 +330,7 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
     exit(1);
   }
 
-  exit(0);
+  _exit(0);
 }
 
 /* WARNING: Dynamic memory based */
