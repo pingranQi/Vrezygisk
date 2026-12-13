@@ -81,6 +81,13 @@ bool uid_should_umount(uid_t uid, const char *const process) {
 }
 
 uid_t uid_from_pkg(const char *restrict pkg) {
+  /* Package names become path components; reject traversal and separators. */
+  if (pkg == NULL || pkg[0] == '\0' || strcmp(pkg, ".") == 0 ||
+      strcmp(pkg, "..") == 0 || strchr(pkg, '/') != NULL) {
+    errno = EINVAL;
+    return 0;
+  }
+
   DIR *dir = opendir("/data/user");
   if (!dir) {
     LOGE("Failed to opendir /data/user: %s", strerror(errno));
