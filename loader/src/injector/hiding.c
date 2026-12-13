@@ -458,8 +458,9 @@ bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
     hide_memfd_sealed = true;
   }
 
-  /* A complete snapshot is one pass per process, even when policy rejects a VMA. */
-  module_maps_were_hidden = true;
+  /* Retry failed VMAs on the next lifecycle callback; successful replacements
+   * no longer match the original file-backed mapping selector. */
+  module_maps_were_hidden = complete;
   LOGI("anonymous memory: hid %zu/%zu private module mapping(s)", hidden, total);
   return complete;
 }
