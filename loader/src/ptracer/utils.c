@@ -744,16 +744,29 @@ cleanup:
 }
 
 bool wait_linker_ready(int pid, uintptr_t *out_libc_init_resolved, uintptr_t *out_libc_init_got_slot) {
+  if (pid <= 0 || out_libc_init_resolved == NULL || out_libc_init_got_slot == NULL) {
+    errno = EINVAL;
+    LOGE("Invalid wait_linker_ready arguments");
+    return false;
+  }
+
+  *out_libc_init_resolved = 0;
+  *out_libc_init_got_slot = 0;
+
   char pid_str[11];
-  snprintf(pid_str, sizeof(pid_str), "%d", pid);
+  int pid_len = snprintf(pid_str, sizeof(pid_str), "%d", pid);
+  if (pid_len < 0 || (size_t)pid_len >= sizeof(pid_str)) {
+    LOGE("Failed to format pid %d", pid);
+    return false;
+  }
 
   struct maps_info *remote_map = parse_maps(pid_str);
   if (!remote_map) {
     LOGE("Failed to parse remote maps for pid %d", pid);
-
     return false;
   }
 
+  bool found_app_process = false;
   for (size_t i = 0; i < remote_map->length; i++) {
     const struct map_entry *m = &remote_map->maps[i];
     if (!m->path || m->offset != 0 || !strstr(m->path, "app_process")) continue;
@@ -761,16 +774,28 @@ bool wait_linker_ready(int pid, uintptr_t *out_libc_init_resolved, uintptr_t *ou
     uintptr_t bias = 0, got_off = 0;
     if (!find_jump_slot_got_offset(m->path, "__libc_init", &bias, &got_off)) {
       LOGD("Failed to find __libc_init in JMPREL of '%s'", m->path);
-
       free_maps(remote_map);
-
       return false;
     }
 
-    *out_libc_init_got_slot = ((uintptr_t)m->start - bias) + got_off;
+    uintptr_t map_start = (uintptr_t)m->start;
+    if (map_start < bias || got_off > UINTPTR_MAX - (map_start - bias)) {
+      LOGE("Invalid __libc_init GOT address for '%s'", m->path);
+      free_maps(remote_map);
+      return false;
+    }
+
+    *out_libc_init_got_slot = (map_start - bias) + got_off;
+    found_app_process = true;
+    break;
   }
 
   free_maps(remote_map);
+
+  if (!found_app_process || *out_libc_init_got_slot == 0) {
+    LOGE("No app_process ELF with a valid __libc_init GOT slot found for pid %d", pid);
+    return false;
+  }
 
   uintptr_t initial_value = 0;
   if (read_proc(pid, *out_libc_init_got_slot, &initial_value, sizeof(initial_value)) != sizeof(initial_value)) {
