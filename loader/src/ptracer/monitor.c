@@ -424,19 +424,16 @@ void rezygiskd_listener_callback() {
         }
 
         struct rezygiskd_status *status = msg->cmd == DAEMON64_SET_ERROR_INFO ? &status64 : &status32;
-        if (status->daemon_error_info) {
-          LOGD("freeing old %s error info", daemon_name);
-
-          free(status->daemon_error_info);
-          status->daemon_error_info = NULL;
-        }
-
-        status->daemon_error_info = strndup(msg->data, msg->len);
-        if (status->daemon_error_info == NULL) {
+        char *new_error_info = strndup(msg->data, msg->len);
+        if (new_error_info == NULL) {
           PLOGE("malloc %s error info", daemon_name);
-
           break;
         }
+
+        /* Publish only after allocation succeeds; retain the previous diagnostic on OOM. */
+        char *old_error_info = status->daemon_error_info;
+        status->daemon_error_info = new_error_info;
+        free(old_error_info);
         LOGD("%s error info: %s", daemon_name, status->daemon_error_info);
 
         update_status(NULL);
