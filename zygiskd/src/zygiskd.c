@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <linux/limits.h>
@@ -74,8 +75,17 @@ static void load_modules(struct Context *restrict context) {
 
   struct dirent *entry;
   while ((entry = readdir(dir)) != NULL) {
-    if (entry->d_type != DT_DIR) continue; /* INFO: Only directories */
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, "rezygisk") == 0) continue;
+
+    /* Some filesystems report DT_UNKNOWN; verify those entries with fstatat. */
+    if (entry->d_type != DT_DIR) {
+      if (entry->d_type != DT_UNKNOWN) continue;
+
+      struct stat entry_stat;
+      if (fstatat(dirfd(dir), entry->d_name, &entry_stat, AT_SYMLINK_NOFOLLOW) == -1 ||
+          !S_ISDIR(entry_stat.st_mode))
+        continue;
+    }
 
     char *name = entry->d_name;
     char so_path[PATH_MAX];
