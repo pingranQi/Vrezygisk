@@ -40,6 +40,45 @@ create_sys_perm() {
 
 export TMP_PATH=/data/adb/rezygisk
 
+# Serialize post-fs-data and KernelSU late-load bootstrap paths.
+# The boot ID makes a lock left by a previous boot safely reclaimable.
+LOCKDIR=/data/adb/rezygisk-init.lock
+BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+if [ -z "$BOOT_ID" ]; then
+  log -p e -t "rezygisk" "Unable to read boot ID; refusing an unlocked monitor start"
+  exit 1
+fi
+
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  LOCK_BOOT_ID="$(cat "$LOCKDIR/boot_id" 2>/dev/null || true)"
+  LOCK_PID="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
+
+  if [ "$LOCK_BOOT_ID" = "$BOOT_ID" ] &&
+      [ -n "$LOCK_PID" ] &&
+      case "$LOCK_PID" in *[!0-9]*) false ;; *) true ;; esac &&
+      kill -0 "$LOCK_PID" 2>/dev/null; then
+    log -p i -t "rezygisk" "Another bootstrap process is active; skipping duplicate start"
+    exit 0
+  fi
+
+  # An incomplete lock may belong to a process between mkdir and writing its
+  # owner metadata. Do not race it; a later lifecycle invocation can retry.
+  if [ -z "$LOCK_BOOT_ID" ] || [ "$LOCK_BOOT_ID" = "$BOOT_ID" ] && [ -z "$LOCK_PID" ]; then
+    log -p w -t "rezygisk" "Bootstrap lock is being initialized; skipping this invocation"
+    exit 0
+  fi
+
+  rm -rf "$LOCKDIR"
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    log -p i -t "rezygisk" "Another bootstrap won the lock race; skipping duplicate start"
+    exit 0
+  fi
+fi
+
+printf '%s\n' "$BOOT_ID" > "$LOCKDIR/boot_id"
+printf '%s\n' "$" > "$LOCKDIR/pid"
+trap 'rm -f "$LOCKDIR/boot_id" "$LOCKDIR/pid"; rmdir "$LOCKDIR" 2>/dev/null || true' EXIT
+
 # Do not tear down sockets owned by a monitor surviving a KernelSU soft reboot.
 # pidof catches the exec'd monitor; TracerPid catches the small pre-exec window.
 have_monitor=0
