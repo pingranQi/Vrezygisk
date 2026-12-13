@@ -85,6 +85,19 @@ static struct environment_information environment_information32;
 
 enum ptracer_tracing_state tracing_state = TRACING;
 
+static bool request_stop_tracing(const char *reason) {
+  if (tracing_state != TRACING) return false;
+
+  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
+    PLOGE("PTRACE_INTERRUPT init");
+    return false;
+  }
+
+  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
+  monitor_stop_reason = reason;
+  return true;
+}
+
 struct rezygiskd_status {
   bool supported;
   bool zygote_injected;
@@ -264,7 +277,10 @@ void rezygiskd_listener_callback() {
         } else if (tracing_state == STOPPED) {
           LOGI("Start tracing init");
 
-          ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK);
+          if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
+            PLOGE("PTRACE_SEIZE init on START");
+            break;
+          }
 
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
         }
@@ -277,11 +293,8 @@ void rezygiskd_listener_callback() {
         if (tracing_state == TRACING) {
           LOGI("Stop tracing requested");
 
-          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
-          monitor_stop_reason = "user requested";
-
-          ptrace(PTRACE_INTERRUPT, 1, 0, 0);
-          update_status(NULL);
+          if (request_stop_tracing("user requested"))
+            update_status(NULL);
         }
 
         break;
@@ -534,16 +547,12 @@ static bool ensure_daemon_created(bool is_64bit) {
     tracer = "./bin/zygisk-ptrace64";                                    \
     if (should_stop_inject64()) {                                        \
       LOGW("64-bit Zygote restarted too many times, stop injecting");    \
-      tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
-      monitor_stop_reason = "64-bit Zygote crashed";                     \
-      ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
+      request_stop_tracing("64-bit Zygote crashed");                    \
       break;                                                             \
     }                                                                     \
     if (!ensure_daemon_created(true)) {                                  \
       LOGW("ReZygiskd 64-bit not running, stop injecting");              \
-      tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
-      monitor_stop_reason = "ReZygiskd not running";                     \
-      ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
+      request_stop_tracing("ReZygiskd not running");                    \
       break;                                                             \
     }                                                                     \
   }
