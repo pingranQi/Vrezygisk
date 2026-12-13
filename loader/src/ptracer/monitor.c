@@ -24,6 +24,7 @@
 #include "monitor_state.h"
 #include "zygote_targets.h"
 #include "proc_stat.h"
+#include "pidfd_utils.h"
 
 #define SOCKET_NAME "init_monitor"
 
@@ -639,9 +640,10 @@ static void respawn_stale_zygote(void) {
   if (stale_zygote == 0) return;
 
   /*
-   * Revalidate identity immediately before signaling. Comparing starttime
-   * detects a PID reused after the directory scan; it cannot close the final
-   * check-to-kill race, which would require a supported pidfd path.
+   * Revalidate the candidate, then bind the signal to its pidfd. The helper
+   * checks starttime again after pidfd_open(), closing the PID-reuse window.
+   * Older kernels without pidfd support fail closed: late-load remains active
+   * but does not risk killing an unrelated process.
    */
   struct monitor_proc_stat current_stat;
   char program[PATH_MAX];
@@ -657,7 +659,10 @@ static void respawn_stale_zygote(void) {
 
   LOGW("late-load: restarting earliest existing ARM64 zygote pid %d (starttime %llu) so init can create an injectable instance",
        stale_zygote, stale_starttime);
-  if (kill(stale_zygote, SIGKILL) == -1) PLOGE("kill stale zygote %d", stale_zygote);
+  if (!rz_pidfd_signal_checked(stale_zygote, stale_starttime, SIGKILL)) {
+    PLOGW("pidfd signal failed for late-load zygote %d; refusing unsafe PID-based fallback",
+          stale_zygote);
+  }
 }
 
 
