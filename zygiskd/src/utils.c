@@ -499,7 +499,7 @@ bool check_unix_socket(int fd, bool block) {
     return false;
   }
 
-  return (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0;
+  return (pfd.revents & ~POLLIN) == 0;
 }
 
 /* INFO: Cannot use restrict here as execv does not have restrict */
