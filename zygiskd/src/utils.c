@@ -329,14 +329,47 @@ int read_fd(int fd) {
   return received_fd;
 }
 
+/*
+ * SOCK_STREAM does not preserve write boundaries. Complete short transfers and
+ * EINTR here while retaining a short count on EOF for the caller's protocol checks.
+ */
+static ssize_t write_full(int fd, const void *data, size_t size) {
+  const unsigned char *cursor = data;
+  size_t done = 0;
+
+  while (done < size) {
+    ssize_t n = write(fd, cursor + done, size - done);
+    if (n == -1 && errno == EINTR) continue;
+    if (n <= 0) return done != 0 ? (ssize_t)done : n;
+    done += (size_t)n;
+  }
+
+  return (ssize_t)done;
+}
+
+static ssize_t read_full(int fd, void *data, size_t size) {
+  unsigned char *cursor = data;
+  size_t done = 0;
+
+  while (done < size) {
+    ssize_t n = read(fd, cursor + done, size - done);
+    if (n == -1 && errno == EINTR) continue;
+    if (n <= 0) return done != 0 ? (ssize_t)done : n;
+    done += (size_t)n;
+  }
+
+  return (ssize_t)done;
+}
+
 #define write_func(type)                    \
   ssize_t write_## type(int fd, type val) { \
-    return write(fd, &val, sizeof(type));   \
+    return write_full(fd, &val, sizeof(type)); \
   }
 
 #define read_func(type)                     \
   ssize_t read_## type(int fd, type *val) { \
-    return read(fd, val, sizeof(type));     \
+    if (val == NULL) { errno = EINVAL; return -1; } \
+    return read_full(fd, val, sizeof(type)); \
   }
 
 write_func(size_t)
@@ -349,18 +382,21 @@ write_func(uint8_t)
 read_func(uint8_t)
 
 ssize_t write_string(int fd, const char *restrict str) {
-  size_t str_len = strlen(str);
-  ssize_t written_bytes = write(fd, &str_len, sizeof(size_t));
-  if (written_bytes != sizeof(size_t)) {
-    LOGE("Failed to write string length: Not all bytes were written (%zd != %zu).", written_bytes, sizeof(size_t));
-
+  if (str == NULL) {
+    errno = EINVAL;
     return -1;
   }
 
-  written_bytes = write(fd, str, str_len);
-  if ((size_t)written_bytes != str_len) {
-    LOGE("Failed to write string: Not all bytes were written.");
+  size_t str_len = strlen(str);
+  ssize_t written_bytes = write_full(fd, &str_len, sizeof(str_len));
+  if (written_bytes != (ssize_t)sizeof(str_len)) {
+    LOGE("Failed to write string length: %zd/%zu bytes.", written_bytes, sizeof(str_len));
+    return -1;
+  }
 
+  written_bytes = write_full(fd, str, str_len);
+  if (written_bytes != (ssize_t)str_len) {
+    LOGE("Failed to write string: %zd/%zu bytes.", written_bytes, str_len);
     return -1;
   }
 
@@ -368,29 +404,31 @@ ssize_t write_string(int fd, const char *restrict str) {
 }
 
 ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
-  size_t str_len = 0;
-  ssize_t read_bytes = read(fd, &str_len, sizeof(size_t));
-  if (read_bytes != (ssize_t)sizeof(size_t)) {
-    LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).", read_bytes, sizeof(size_t));
+  if (buf == NULL || buf_size == 0) {
+    errno = EINVAL;
+    return -1;
+  }
 
+  size_t str_len = 0;
+  ssize_t read_bytes = read_full(fd, &str_len, sizeof(str_len));
+  if (read_bytes != (ssize_t)sizeof(str_len)) {
+    LOGE("Failed to read string length: %zd/%zu bytes.", read_bytes, sizeof(str_len));
     return -1;
   }
 
   if (str_len > buf_size - 1) {
     LOGE("Failed to read string: Buffer is too small (%zu > %zu - 1).", str_len, buf_size);
-
+    errno = EMSGSIZE;
     return -1;
   }
 
-  read_bytes = read(fd, buf, str_len);
+  read_bytes = read_full(fd, buf, str_len);
   if (read_bytes != (ssize_t)str_len) {
-    LOGE("Failed to read string: Promised bytes doesn't exist (%zd != %zu).", read_bytes, str_len);
-
+    LOGE("Failed to read string: %zd/%zu payload bytes.", read_bytes, str_len);
     return -1;
   }
 
-  if (str_len > 0) buf[str_len] = '\0';
-
+  buf[str_len] = '\0';
   return read_bytes;
 }
 
