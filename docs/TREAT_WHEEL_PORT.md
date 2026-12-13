@@ -1,7 +1,7 @@
 # Treat Wheel feature port
 
 Upstream: https://github.com/PerformanC/Treat-Wheel-Zygisk  
-Imported revision: `34267f63ed5b141e363f0c71b862a428494d5b01` (plus `3088ae139c3bc72d364f6af86d66646bdcf7e20c`)  
+Imported revision: `2db040a5d0983789bb1a2adbb641f57472e1c106` (includes `34267f63ed5b141e363f0c71b862a428494d5b01`, `f45e7dfbff1264fd41426641cf616fe9c10e5ac3`, and `2db040a5d0983789bb1a2adbb641f57472e1c106`)  
 License: AGPL-3.0. The upstream LICENSE and NOTICE are retained in this directory.
 
 ## Integration
@@ -19,7 +19,8 @@ instead of the upstream munmap interception/self-unmap sequence. The plugin is o
 ## Ported runtime features
 
 - GSI environment marker cleanup.
-- Zygote mount-entry buffer leak mitigation.
+- Zygote mount-entry buffer leak mitigation, with the cache scoped to the originating Zygote PID so Zygote restarts cannot reuse a stale Bionic pointer.
+- Android 18 linker compatibility for Frida trace cleanup, using `link_map` path discovery and the newer `ProtectedDataGuard::protect_data(int)` entry point when legacy constructors/destructors are absent.
 - ReVanced/Morphe mount cleanup based on each module's `tw_config`.
 - Custom font warm-up through Android Typeface JNI.
 - Denylist logic inversion through ReZygisk mount-namespace snapshots.
@@ -57,8 +58,11 @@ clean full-process test).
 - Built for `arm64-v8a`, Android API 25, using Android NDK
   30.0.16248370 and the ReZygisk API v5 layout.
 - The upstream atexit and linker routines depend on private Bionic/linker
-  symbols. Unsupported Android builds may report feature-specific failures;
-  validate these routines on each Android release/device family.
+  symbols. Android 18's removed `soinfo::get_realpath()` and inlined page guard
+  are handled by the new linker-layout fallback, but the heuristic remains
+  version-sensitive; validate it on each Android release/device family.
+- The mount-entry cache is keyed by the Zygote PID. Companion protocol changes
+  are paired with the module-side request; do not cherry-pick only one side.
 - Custom font loading depends on the platform's private
   `Typeface.nativeWarmUpCache(String)` method.
 - CI compilation/package success is not proof of runtime compatibility on
