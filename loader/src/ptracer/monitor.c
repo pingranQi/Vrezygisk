@@ -274,6 +274,7 @@ void rezygiskd_listener_callback() {
           LOGI("Continue tracing init");
 
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+          monitor_stop_reason = NULL;
         } else if (tracing_state == STOPPED) {
           LOGI("Start tracing init");
 
@@ -283,6 +284,7 @@ void rezygiskd_listener_callback() {
           }
 
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+          monitor_stop_reason = NULL;
         }
 
         update_status(NULL);
