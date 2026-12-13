@@ -1145,10 +1145,6 @@ void init_monitor() {
 
   if (!claim_init_tracer()) exit(1);
 
-  /* On normal boot this is a no-op. In KernelSU late-load it refreshes the
-   * pre-existing zygote after init tracing is active. */
-  respawn_stale_zygote();
-
   if (!monitor_events_init()) exit(1);
 
   if (!rezygiskd_listener_init()) {
@@ -1178,6 +1174,12 @@ void init_monitor() {
     monitor_events_destroy();
     exit(1);
   }
+
+  /* Block SIGCHLD and register signalfd before killing a pre-existing zygote.
+   * Otherwise a late-load exit can race the listener setup and its ptrace wait
+   * notification may not wake the event loop. The queued signalfd event is
+   * consumed once monitor_events_loop() starts. */
+  respawn_stale_zygote();
 
   monitor_events_loop();
 
