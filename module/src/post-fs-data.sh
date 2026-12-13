@@ -61,11 +61,20 @@ if ! mkdir "$LOCKDIR" 2>/dev/null; then
     exit 0
   fi
 
-  # An incomplete lock may belong to a process between mkdir and writing its
-  # owner metadata. Do not race it; a later lifecycle invocation can retry.
+  # Give a concurrent creator time to publish owner metadata. If it remains
+  # incomplete after the grace period, treat it as a stale interrupted start.
   if [ -z "$LOCK_BOOT_ID" ] || [ "$LOCK_BOOT_ID" = "$BOOT_ID" ] && [ -z "$LOCK_PID" ]; then
-    log -p w -t "rezygisk" "Bootstrap lock is being initialized; skipping this invocation"
-    exit 0
+    sleep 1
+    LOCK_BOOT_ID="$(cat "$LOCKDIR/boot_id" 2>/dev/null || true)"
+    LOCK_PID="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
+
+    if [ "$LOCK_BOOT_ID" = "$BOOT_ID" ] &&
+        [ -n "$LOCK_PID" ] &&
+        case "$LOCK_PID" in *[!0-9]*) false ;; *) true ;; esac &&
+        kill -0 "$LOCK_PID" 2>/dev/null; then
+      log -p i -t "rezygisk" "Another bootstrap process is active; skipping duplicate start"
+      exit 0
+    fi
   fi
 
   rm -rf "$LOCKDIR"
