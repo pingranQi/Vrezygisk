@@ -471,16 +471,33 @@ uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map) {
   #define EXPECTED_ELFCLASS ELFCLASS32
 #endif
 
-static bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum, ElfW(Addr) vaddr, off_t *out_off) {
+static bool file_range_valid(off_t file_size, uint64_t offset, uint64_t length) {
+  if (file_size < 0 || offset > (uint64_t)file_size) return false;
+  return length <= (uint64_t)file_size - offset;
+}
+
+static bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum,
+                             ElfW(Addr) vaddr, size_t length,
+                             off_t file_size, off_t *out_off) {
   for (int i = 0; i < phnum; i++) {
     if (phdr[i].p_type != PT_LOAD) continue;
+    if (phdr[i].p_filesz > (ElfW(Xword))((ElfW(Addr))-1) - phdr[i].p_vaddr)
+      continue;
 
-    ElfW(Addr) seg_start = phdr[i].p_vaddr;
     ElfW(Addr) seg_end = phdr[i].p_vaddr + phdr[i].p_filesz;
-    if (vaddr < seg_start || vaddr >= seg_end) continue;
+    if (vaddr < phdr[i].p_vaddr || vaddr > seg_end) continue;
 
-    *out_off = (off_t)phdr[i].p_offset + (off_t)(vaddr - seg_start);
+    ElfW(Addr) delta = vaddr - phdr[i].p_vaddr;
+    if (delta > phdr[i].p_filesz || (ElfW(Xword))length > phdr[i].p_filesz - delta)
+      continue;
+    if (phdr[i].p_offset > (ElfW(Off))((ElfW(Off))-1) - delta)
+      continue;
 
+    ElfW(Off) file_off = phdr[i].p_offset + delta;
+    if (!file_range_valid(file_size, file_off, length) || file_off > (ElfW(Off))LLONG_MAX)
+      continue;
+
+    *out_off = (off_t)file_off;
     return true;
   }
 
@@ -488,216 +505,241 @@ static bool elf_vaddr_to_off(const ElfW(Phdr) *phdr, int phnum, ElfW(Addr) vaddr
 }
 
 bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr_t *out_bias, uintptr_t *out_got_off) {
+  if (elf_path == NULL || symbol == NULL || symbol[0] == '\0' ||
+      out_bias == NULL || out_got_off == NULL) {
+    errno = EINVAL;
+    return false;
+  }
+
   int fd = open(elf_path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     PLOGE("open ELF %s", elf_path);
-
     return false;
   }
 
+  bool found = false;
   struct stat st;
-  if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(ElfW(Ehdr))) {
-    LOGE("Failed to stat ELF %s", elf_path);
-
-    close(fd);
-
-    return false;
-  }
-
   ElfW(Ehdr) eh;
+  ElfW(Phdr) *phdr = NULL;
+  ElfW(Dyn) *dyn = NULL;
+
+  if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(eh)) {
+    LOGE("Failed to stat ELF %s", elf_path);
+    goto cleanup;
+  }
+
   if (pread(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh)) {
-    LOGE("Failed to read ELF header");
-
-    close(fd);
-
-    return false;
+    LOGE("Failed to read ELF header from %s", elf_path);
+    goto cleanup;
   }
 
-  if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS || eh.e_phnum == 0) {
-    LOGE("Invalid ELF header in %s", elf_path);
+  bool machine_ok = false;
+#if defined(__aarch64__)
+  machine_ok = eh.e_machine == EM_AARCH64;
+#elif defined(__arm__)
+  machine_ok = eh.e_machine == EM_ARM;
+#elif defined(__x86_64__)
+  machine_ok = eh.e_machine == EM_X86_64;
+#elif defined(__i386__)
+  machine_ok = eh.e_machine == EM_386;
+#endif
 
-    close(fd);
-
-    return false;
+  if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+      eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS ||
+      eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+      eh.e_ident[EI_VERSION] != EV_CURRENT ||
+      eh.e_version != EV_CURRENT ||
+      (eh.e_type != ET_DYN && eh.e_type != ET_EXEC) ||
+      !machine_ok ||
+      eh.e_ehsize != sizeof(ElfW(Ehdr)) ||
+      eh.e_phentsize != sizeof(ElfW(Phdr)) ||
+      eh.e_phnum == 0 ||
+      eh.e_phnum > SIZE_MAX / sizeof(ElfW(Phdr)) ||
+      !file_range_valid(st.st_size, eh.e_phoff,
+                        (uint64_t)eh.e_phnum * sizeof(ElfW(Phdr)))) {
+    LOGE("Invalid ELF header or program-header range in %s", elf_path);
+    goto cleanup;
   }
 
-  ElfW(Phdr) *phdr = calloc(eh.e_phnum, sizeof(ElfW(Phdr)));
-  if (!phdr) {
-    LOGE("Failed to allocate memory for program headers");
-
-    close(fd);
-
-    return false;
+  size_t phdr_size = (size_t)eh.e_phnum * sizeof(ElfW(Phdr));
+  phdr = calloc(eh.e_phnum, sizeof(ElfW(Phdr)));
+  if (phdr == NULL) {
+    LOGE("Failed to allocate program headers for %s", elf_path);
+    goto cleanup;
   }
 
-  if (pread(fd, phdr, sizeof(ElfW(Phdr)) * eh.e_phnum, eh.e_phoff) != (ssize_t)(sizeof(ElfW(Phdr)) * eh.e_phnum)) {
-    LOGE("Failed to read program headers");
-
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  if (pread(fd, phdr, phdr_size, (off_t)eh.e_phoff) != (ssize_t)phdr_size) {
+    LOGE("Failed to read program headers from %s", elf_path);
+    goto cleanup;
   }
 
   ElfW(Addr) min_vaddr = (ElfW(Addr))-1;
   ElfW(Addr) dyn_vaddr = 0;
-  ElfW(Word) dyn_size = 0;
+  ElfW(Xword) dyn_size = 0;
+  bool have_dynamic = false;
+
   for (int i = 0; i < eh.e_phnum; i++) {
-    if (phdr[i].p_type == PT_LOAD && phdr[i].p_vaddr < min_vaddr) min_vaddr = phdr[i].p_vaddr;
+    if (phdr[i].p_type == PT_LOAD && phdr[i].p_vaddr < min_vaddr)
+      min_vaddr = phdr[i].p_vaddr;
     if (phdr[i].p_type == PT_DYNAMIC) {
+      if (have_dynamic) {
+        LOGE("Multiple PT_DYNAMIC segments in %s", elf_path);
+        goto cleanup;
+      }
+      have_dynamic = true;
       dyn_vaddr = phdr[i].p_vaddr;
       dyn_size = phdr[i].p_filesz;
     }
   }
 
-  if (!dyn_vaddr || !dyn_size || min_vaddr == (ElfW(Addr))-1) {
-    LOGE("Failed to find dynamic section or PT_LOAD segments in %s", elf_path);
-
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  if (!have_dynamic || dyn_size == 0 || dyn_size % sizeof(ElfW(Dyn)) != 0 ||
+      min_vaddr == (ElfW(Addr))-1 ||
+      dyn_size > SIZE_MAX || dyn_size / sizeof(ElfW(Dyn)) > SIZE_MAX / sizeof(ElfW(Dyn))) {
+    LOGE("Invalid PT_DYNAMIC or PT_LOAD segments in %s", elf_path);
+    goto cleanup;
   }
 
   off_t dyn_off = 0;
-  if (!elf_vaddr_to_off(phdr, eh.e_phnum, dyn_vaddr, &dyn_off)) {
-    LOGE("Failed to convert dynamic section virtual address to file offset in %s", elf_path);
-
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  if (!elf_vaddr_to_off(phdr, eh.e_phnum, dyn_vaddr, (size_t)dyn_size, st.st_size, &dyn_off)) {
+    LOGE("PT_DYNAMIC is outside file-backed PT_LOAD segments in %s", elf_path);
+    goto cleanup;
   }
 
-  size_t dyn_count = dyn_size / sizeof(ElfW(Dyn));
-  ElfW(Dyn) *dyn = calloc(dyn_count, sizeof(ElfW(Dyn)));
-  if (!dyn) {
-    LOGE("Failed to allocate memory for dynamic section in %s", elf_path);
-
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  size_t dyn_count = (size_t)(dyn_size / sizeof(ElfW(Dyn)));
+  dyn = calloc(dyn_count, sizeof(ElfW(Dyn)));
+  if (dyn == NULL) {
+    LOGE("Failed to allocate dynamic section for %s", elf_path);
+    goto cleanup;
   }
 
-  if (pread(fd, dyn, dyn_count * sizeof(ElfW(Dyn)), dyn_off) != (ssize_t)(dyn_count * sizeof(ElfW(Dyn)))) {
-    LOGE("Failed to read dynamic section in %s", elf_path);
-
-    free(dyn);
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  if (pread(fd, dyn, (size_t)dyn_size, dyn_off) != (ssize_t)dyn_size) {
+    LOGE("Failed to read dynamic section from %s", elf_path);
+    goto cleanup;
   }
 
   ElfW(Addr) jmprel = 0, symtab = 0, strtab = 0;
-  ElfW(Word) pltrelsz = 0, pltrel = 0;
+  ElfW(Xword) pltrelsz = 0, strsz = 0;
+  ElfW(Sxword) pltrel = 0;
+  bool dyn_terminated = false;
+
   for (size_t i = 0; i < dyn_count; i++) {
     switch (dyn[i].d_tag) {
+      case DT_NULL:
+        dyn_terminated = true;
+        i = dyn_count;
+        break;
       case DT_JMPREL: jmprel = dyn[i].d_un.d_ptr; break;
       case DT_PLTRELSZ: pltrelsz = dyn[i].d_un.d_val; break;
       case DT_PLTREL: pltrel = dyn[i].d_un.d_val; break;
       case DT_SYMTAB: symtab = dyn[i].d_un.d_ptr; break;
       case DT_STRTAB: strtab = dyn[i].d_un.d_ptr; break;
+      case DT_STRSZ: strsz = dyn[i].d_un.d_val; break;
       default: break;
     }
   }
 
-  if (!jmprel || !pltrelsz || !symtab || !strtab || !(pltrel == DT_REL || pltrel == DT_RELA)) {
-    LOGE("Failed to find necessary dynamic entries in %s", elf_path);
-
-    free(dyn);
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  if (!dyn_terminated || !jmprel || !pltrelsz || !symtab || !strtab || !strsz ||
+      (pltrel != DT_REL && pltrel != DT_RELA)) {
+    LOGE("Missing or unterminated dynamic entries in %s", elf_path);
+    goto cleanup;
   }
 
-  off_t rel_off = 0, sym_off = 0, str_off = 0;
-  if (!elf_vaddr_to_off(phdr, eh.e_phnum, jmprel, &rel_off) ||
-      !elf_vaddr_to_off(phdr, eh.e_phnum, symtab, &sym_off) ||
-      !elf_vaddr_to_off(phdr, eh.e_phnum, strtab, &str_off)) {
-    LOGE("Failed to convert virtual addresses to file offsets in %s", elf_path);
-
-    free(dyn);
-    free(phdr);
-
-    close(fd);
-
-    return false;
+  size_t entsz = pltrel == DT_REL ? sizeof(ElfW(Rel)) : sizeof(ElfW(Rela));
+  if (pltrelsz > SIZE_MAX || pltrelsz % entsz != 0 || strsz > SIZE_MAX) {
+    LOGE("Invalid relocation or string-table size in %s", elf_path);
+    goto cleanup;
   }
 
-  bool found = false;
-  size_t entsz = (pltrel == DT_REL) ? sizeof(ElfW(Rel)) : sizeof(ElfW(Rela));
-  size_t count = pltrelsz / entsz;
+  off_t rel_off = 0, symtab_off = 0, strtab_off = 0;
+  if (!elf_vaddr_to_off(phdr, eh.e_phnum, jmprel, (size_t)pltrelsz, st.st_size, &rel_off) ||
+      !elf_vaddr_to_off(phdr, eh.e_phnum, symtab, sizeof(ElfW(Sym)), st.st_size, &symtab_off) ||
+      !elf_vaddr_to_off(phdr, eh.e_phnum, strtab, (size_t)strsz, st.st_size, &strtab_off)) {
+    LOGE("Dynamic table points outside file-backed PT_LOAD segments in %s", elf_path);
+    goto cleanup;
+  }
+
+  size_t count = (size_t)pltrelsz / entsz;
   for (size_t i = 0; i < count; i++) {
     ElfW(Addr) r_offset = 0;
-    ElfW(Word) r_info_type = 0;
-    ElfW(Word) sym_index = 0;
+    ElfW(Xword) r_info = 0;
 
     if (pltrel == DT_REL) {
       ElfW(Rel) rel;
-      if (pread(fd, &rel, sizeof(rel), rel_off + (off_t)(i * sizeof(rel))) != (ssize_t)sizeof(rel)) {
-        LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
-
-        break;
+      off_t entry_off = rel_off + (off_t)(i * sizeof(rel));
+      if (pread(fd, &rel, sizeof(rel), entry_off) != (ssize_t)sizeof(rel)) {
+        LOGE("Failed to read REL entry %zu from %s", i, elf_path);
+        goto cleanup;
       }
-
       r_offset = rel.r_offset;
-      r_info_type = ELFW_R_TYPE(rel.r_info);
-      sym_index = ELFW_R_SYM(rel.r_info);
+      r_info = rel.r_info;
     } else {
       ElfW(Rela) rela;
-      if (pread(fd, &rela, sizeof(rela), rel_off + (off_t)(i * sizeof(rela))) != (ssize_t)sizeof(rela)) {
-        LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
-
-        break;
+      off_t entry_off = rel_off + (off_t)(i * sizeof(rela));
+      if (pread(fd, &rela, sizeof(rela), entry_off) != (ssize_t)sizeof(rela)) {
+        LOGE("Failed to read RELA entry %zu from %s", i, elf_path);
+        goto cleanup;
       }
-
       r_offset = rela.r_offset;
-      r_info_type = ELFW_R_TYPE(rela.r_info);
-      sym_index = ELFW_R_SYM(rela.r_info);
+      r_info = rela.r_info;
     }
 
-    if (r_info_type != TARGET_JUMP_SLOT) continue;
+    if (ELFW_R_TYPE(r_info) != TARGET_JUMP_SLOT) continue;
+
+    ElfW(Word) sym_index = ELFW_R_SYM(r_info);
+    if ((ElfW(Xword))sym_index > ((ElfW(Addr))-1 - symtab) / sizeof(ElfW(Sym))) {
+      LOGE("Symbol index overflows address in %s", elf_path);
+      goto cleanup;
+    }
+
+    ElfW(Addr) sym_vaddr = symtab + (ElfW(Addr))sym_index * sizeof(ElfW(Sym));
+    off_t sym_off = 0;
+    if (!elf_vaddr_to_off(phdr, eh.e_phnum, sym_vaddr, sizeof(ElfW(Sym)), st.st_size, &sym_off)) {
+      LOGE("Symbol index %u is outside file-backed PT_LOAD segments in %s", (unsigned)sym_index, elf_path);
+      goto cleanup;
+    }
 
     ElfW(Sym) sym;
-    if (pread(fd, &sym, sizeof(sym), sym_off + (off_t)(sym_index * sizeof(sym))) != (ssize_t)sizeof(sym)) {
-      LOGE("Failed to read symbol at index %zu in %s", (size_t)sym_index, elf_path);
-
-      break;
+    if (pread(fd, &sym, sizeof(sym), sym_off) != (ssize_t)sizeof(sym)) {
+      LOGE("Failed to read symbol %u from %s", (unsigned)sym_index, elf_path);
+      goto cleanup;
     }
 
-    if (sym.st_name == 0) continue;
+    if (sym.st_name == 0 || sym.st_name >= strsz) continue;
+
+    ElfW(Addr) name_vaddr = strtab + sym.st_name;
+    if (name_vaddr < strtab) {
+      LOGE("String offset overflows address in %s", elf_path);
+      goto cleanup;
+    }
+
+    size_t name_capacity = (size_t)(strsz - sym.st_name);
+    if (name_capacity > 127) name_capacity = 127;
+    off_t name_off = 0;
+    if (!elf_vaddr_to_off(phdr, eh.e_phnum, name_vaddr, name_capacity, st.st_size, &name_off)) {
+      LOGE("Symbol name is outside file-backed PT_LOAD segments in %s", elf_path);
+      goto cleanup;
+    }
 
     char name[128] = { 0 };
-    if (pread(fd, name, sizeof(name) - 1, str_off + (off_t)sym.st_name) <= 0) {
-      LOGE("Failed to read symbol name at index %zu in %s", (size_t)sym_index, elf_path);
-
-      break;
+    ssize_t name_read = pread(fd, name, name_capacity, name_off);
+    if (name_read != (ssize_t)name_capacity) {
+      LOGE("Failed to read symbol name from %s", elf_path);
+      goto cleanup;
     }
 
+    if (memchr(name, '\0', (size_t)name_read) == NULL) continue;
     if (strcmp(name, symbol) != 0) continue;
 
     *out_bias = (uintptr_t)min_vaddr;
     *out_got_off = (uintptr_t)r_offset;
-
     found = true;
-
     break;
   }
 
+cleanup:
   free(dyn);
   free(phdr);
-
   close(fd);
-
   return found;
 }
 
