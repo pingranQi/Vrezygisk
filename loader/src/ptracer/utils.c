@@ -6,6 +6,7 @@
 #include <limits.h>
 
 #include <inttypes.h>
+#include <stdint.h>
 #include <linux/limits.h>
 
 #include <fcntl.h>
