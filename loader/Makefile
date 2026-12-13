@@ -52,7 +52,7 @@ PLTI_DIR = src/external/plti
 CSOLOADER_DIR = src/external/csoloader
 
 COMMON_INCLUDES = -Isrc/include
-INJECTOR_INCLUDES = -Isrc/include -Isrc/injector/treat_wheel -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
+INJECTOR_INCLUDES = -Isrc/include -Isrc/injector -Isrc/injector/treat_wheel -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
 
 .PHONY: all arch clean
 
