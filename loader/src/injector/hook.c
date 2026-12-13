@@ -1246,6 +1246,18 @@ static void rz_fork_post(struct zygisk_context *ctx __attribute__((unused))) {
   g_ctx = NULL;
 }
 
+/*
+ * RemoveModule compacts the daemon's module array. Keep the daemon-side index
+ * separate from the immutable ms.modules snapshot: a successful removal keeps
+ * the same index for the next original module, while a failed removal does not.
+ */
+static void remove_failed_daemon_module(size_t *daemon_index) {
+  if (!rezygiskd_remove_module(*daemon_index)) {
+    LOGW("Failed to remove unavailable daemon module at index %zu", *daemon_index);
+    (*daemon_index)++;
+  }
+}
+
 static bool load_modules_only(void) {
   struct zygisk_modules ms;
   if (!rezygiskd_read_modules(&ms)) {
@@ -1263,6 +1275,7 @@ static bool load_modules_only(void) {
     return false;
   }
 
+  size_t daemon_index = 0;
   for (size_t i = 0; i < ms.modules_count; i++) {
     const char *lib_path = ms.modules[i];
 
@@ -1274,7 +1287,7 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      remove_failed_daemon_module(&daemon_index);
 
       continue;
     }
@@ -1285,7 +1298,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      remove_failed_daemon_module(&daemon_index);
 
       continue;
     }
@@ -1299,7 +1312,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      remove_failed_daemon_module(&daemon_index);
 
       continue;
     }
@@ -1312,6 +1325,7 @@ static bool load_modules_only(void) {
 
     zygisk_modules[zygisk_module_length].unload = false;
     zygisk_module_length++;
+    daemon_index++;
   }
 
   free_modules(&ms);
