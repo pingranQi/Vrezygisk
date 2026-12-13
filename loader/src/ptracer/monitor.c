@@ -530,37 +530,68 @@ static bool ensure_daemon_created(bool is_64bit) {
     }                                                                     \
   }
 
-/* Read PPid from /proc/<pid>/stat. The command name is parenthesized and
- * may itself contain spaces or ')', so parse after the final ')'. */
-static pid_t monitor_parent_pid(pid_t pid) {
+/*
+ * Read PPid and starttime from one /proc/<pid>/stat snapshot.
+ * The comm field is parenthesized and may contain spaces or ')', so parse
+ * only after its final ')'. Fields 3..22 then follow as whitespace tokens.
+ */
+struct monitor_proc_stat {
+  pid_t parent;
+  unsigned long long starttime;
+};
+
+static bool monitor_read_proc_stat(pid_t pid, struct monitor_proc_stat *result) {
   char path[64];
-  snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+  int n = snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+  if (n < 0 || (size_t)n >= sizeof(path)) return false;
 
   FILE *fp = fopen(path, "r");
-  if (fp == NULL) return 0;
+  if (fp == NULL) return false;
 
   char line[4096];
-  if (fgets(line, sizeof(line), fp) == NULL) {
-    fclose(fp);
-    return 0;
-  }
+  bool read_ok = fgets(line, sizeof(line), fp) != NULL;
   fclose(fp);
+  if (!read_ok) return false;
 
   char *right_paren = strrchr(line, ')');
-  if (right_paren == NULL) return 0;
+  if (right_paren == NULL) return false;
 
-  char state = 0;
-  int parent = 0;
-  if (sscanf(right_paren + 1, " %c %d", &state, &parent) != 2) return 0;
-  return (pid_t)parent;
+  char *saveptr = NULL;
+  char *token = strtok_r(right_paren + 1, " \t\n", &saveptr);
+  long parent = -1;
+  unsigned long long starttime = 0;
+
+  /* Token 0 is field 3 (state); field 22 is token 19. */
+  for (int field = 3; field <= 22; ++field) {
+    if (token == NULL) return false;
+
+    if (field == 4) {
+      char *parse_end = NULL;
+      errno = 0;
+      parent = strtol(token, &parse_end, 10);
+      if (errno != 0 || parse_end == token || *parse_end != '\0' ||
+          parent < 0 || parent > INT_MAX) return false;
+    } else if (field == 22) {
+      char *parse_end = NULL;
+      errno = 0;
+      starttime = strtoull(token, &parse_end, 10);
+      if (errno != 0 || parse_end == token || *parse_end != '\0') return false;
+    }
+
+    token = strtok_r(NULL, " \t\n", &saveptr);
+  }
+
+  result->parent = (pid_t)parent;
+  result->starttime = starttime;
+  return true;
 }
 
 /*
  * A monitor started after KernelSU LKM late-load cannot observe the original
  * zygote fork: init and app_process64 already exist before PTRACE_O_TRACEFORK
- * is installed. Once init is seized, respawn only the oldest ARM64 app_process
- * that is a direct init child. Normal boot finds none, while late-load gets a
- * fresh init-managed zygote whose fork is then handled by the regular path.
+ * is installed. Once init is seized, respawn only the earliest-started ARM64
+ * app_process that is a direct init child. Normal boot finds none, while
+ * late-load gets a fresh init-managed zygote whose fork is handled normally.
  */
 static void respawn_stale_zygote(void) {
   DIR *proc = opendir("/proc");
@@ -570,6 +601,7 @@ static void respawn_stale_zygote(void) {
   }
 
   pid_t stale_zygote = 0;
+  unsigned long long stale_starttime = ULLONG_MAX;
   struct dirent *entry;
   while ((entry = readdir(proc)) != NULL) {
     if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
@@ -579,22 +611,34 @@ static void respawn_stale_zygote(void) {
     if (end == entry->d_name || *end != '\0' || value <= 1 || value > INT_MAX) continue;
 
     pid_t pid = (pid_t)value;
-    if (monitor_parent_pid(pid) != 1) continue;
+    struct monitor_proc_stat proc_stat;
+    if (!monitor_read_proc_stat(pid, &proc_stat) || proc_stat.parent != 1) continue;
 
     char program[PATH_MAX];
     if (get_program(pid, program, sizeof(program)) == -1) continue;
     if (!zygote_program_is_primary(program)) continue;
     if (!is_arm64_process(pid)) continue;
 
-    if (stale_zygote == 0 || pid < stale_zygote) stale_zygote = pid;
+    if (stale_zygote == 0 || proc_stat.starttime < stale_starttime ||
+        (proc_stat.starttime == stale_starttime && pid < stale_zygote)) {
+      stale_zygote = pid;
+      stale_starttime = proc_stat.starttime;
+    }
   }
 
   closedir(proc);
   if (stale_zygote == 0) return;
 
-  /* Revalidate immediately before signaling to reduce PID-reuse risk. */
+  /*
+   * Revalidate identity immediately before signaling. Comparing starttime
+   * detects a PID reused after the directory scan; it cannot close the final
+   * check-to-kill race, which would require a supported pidfd path.
+   */
+  struct monitor_proc_stat current_stat;
   char program[PATH_MAX];
-  if (monitor_parent_pid(stale_zygote) != 1 ||
+  if (!monitor_read_proc_stat(stale_zygote, &current_stat) ||
+      current_stat.parent != 1 ||
+      current_stat.starttime != stale_starttime ||
       get_program(stale_zygote, program, sizeof(program)) == -1 ||
       !zygote_program_is_primary(program) ||
       !is_arm64_process(stale_zygote)) {
@@ -602,7 +646,8 @@ static void respawn_stale_zygote(void) {
     return;
   }
 
-  LOGW("late-load: restarting existing ARM64 zygote pid %d so init can create an injectable instance", stale_zygote);
+  LOGW("late-load: restarting earliest existing ARM64 zygote pid %d (starttime %llu) so init can create an injectable instance",
+       stale_zygote, stale_starttime);
   if (kill(stale_zygote, SIGKILL) == -1) PLOGE("kill stale zygote %d", stale_zygote);
 }
 
