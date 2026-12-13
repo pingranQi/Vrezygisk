@@ -404,9 +404,9 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       rel_sz % sizeof(ElfW(Rel)) != 0 ||
       rela_sz % sizeof(ElfW(Rela)) != 0 ||
       (jmprel_sz != 0 && out->pltrel_type != DT_REL && out->pltrel_type != DT_RELA) ||
-      ((rel_vaddr == 0) != (rel_sz == 0)) ||
-      ((rela_vaddr == 0) != (rela_sz == 0)) ||
-      ((jmprel_vaddr == 0) != (jmprel_sz == 0))) {
+      (rel_sz != 0 && rel_vaddr == 0) ||
+      (rela_sz != 0 && rela_vaddr == 0) ||
+      (jmprel_sz != 0 && jmprel_vaddr == 0)) {
     LOGE("Invalid or missing dynamic symbol/relocation table metadata");
     goto cleanup;
   }
