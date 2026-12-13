@@ -26,14 +26,14 @@ int main(int argc, char **argv) {
           errno = 0;
           char *starttime_end = NULL;
           unsigned long long parsed = strtoull(argv[++i], &starttime_end, 10);
-          if (errno != 0 || starttime_end == argv[i] || *starttime_end != '\\0') {
-            fprintf(stderr, "[ReZygisk] Refusing invalid target starttime\\n");
+          if (errno != 0 || starttime_end == argv[i] || *starttime_end != '\0') {
+            fprintf(stderr, "[ReZygisk] Refusing invalid target starttime\n");
             return 2;
           }
           expected_starttime = parsed;
           has_expected_starttime = true;
         } else {
-          fprintf(stderr, "[ReZygisk] Unknown trace option: %s\\n", argv[i]);
+          fprintf(stderr, "[ReZygisk] Unknown trace option: %s\n", argv[i]);
           return 2;
         }
       }
@@ -41,29 +41,29 @@ int main(int argc, char **argv) {
       errno = 0;
       char *pid_end = NULL;
       long pid = strtol(argv[2], &pid_end, 10);
-      if (errno != 0 || pid_end == argv[2] || *pid_end != '\\0' ||
+      if (errno != 0 || pid_end == argv[2] || *pid_end != '\0' ||
           pid <= 0 || pid > INT_MAX) {
-        fprintf(stderr, "[ReZygisk] Refusing invalid target PID: %s\\n", argv[2]);
+        fprintf(stderr, "[ReZygisk] Refusing invalid target PID: %s\n", argv[2]);
         return 2;
       }
 
       unsigned long long target_starttime = 0;
       if (!rz_read_proc_starttime((pid_t)pid, &target_starttime)) {
-        fprintf(stderr, "[ReZygisk] Cannot capture target PID identity: %s\\n", strerror(errno));
+        fprintf(stderr, "[ReZygisk] Cannot capture target PID identity: %s\n", strerror(errno));
         return 2;
       }
       if (has_expected_starttime && target_starttime != expected_starttime) {
-        fprintf(stderr, "[ReZygisk] Target PID identity changed before tracing: %s\\n", argv[2]);
+        fprintf(stderr, "[ReZygisk] Target PID identity changed before tracing: %s\n", argv[2]);
         return 2;
       }
       if (!is_arm64_process((pid_t)pid)) {
-        fprintf(stderr, "[ReZygisk] Refusing non-ARM64 target PID: %s\\n", argv[2]);
+        fprintf(stderr, "[ReZygisk] Refusing non-ARM64 target PID: %s\n", argv[2]);
         return 2;
       }
       unsigned long long verified_starttime = 0;
       if (!rz_read_proc_starttime((pid_t)pid, &verified_starttime) ||
           verified_starttime != target_starttime) {
-        fprintf(stderr, "[ReZygisk] Target PID changed during validation: %s\\n", argv[2]);
+        fprintf(stderr, "[ReZygisk] Target PID changed during validation: %s\n", argv[2]);
         return 2;
       }
 
