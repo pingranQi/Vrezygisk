@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
           do_restart = true;
         } else if (strcmp(argv[i], "--starttime") == 0 && i + 1 < argc) {
           if (has_expected_starttime || argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
-            fprintf(stderr, "[ReZygisk] Refusing invalid target starttime\\n");
+            fprintf(stderr, "[ReZygisk] Refusing invalid target starttime\n");
             return 2;
           }
           errno = 0;
