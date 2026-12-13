@@ -75,11 +75,15 @@ static inline bool rz_pidfd_signal_checked(pid_t pid,
   if (pidfd == -1) return false;
 
   unsigned long long current_starttime = 0;
-  if (!rz_read_proc_starttime(pid, &current_starttime) ||
-      current_starttime != expected_starttime) {
+  if (!rz_read_proc_starttime(pid, &current_starttime)) {
     int saved_errno = errno;
     close(pidfd);
-    errno = saved_errno != 0 ? saved_errno : ESRCH;
+    errno = saved_errno;
+    return false;
+  }
+  if (current_starttime != expected_starttime) {
+    close(pidfd);
+    errno = ESRCH;
     return false;
   }
 
