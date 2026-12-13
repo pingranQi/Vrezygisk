@@ -30,13 +30,14 @@ static bool g_tw_state_loaded;
 
 static bool parse_bool_value(const char *value) {
   while (*value && isspace((unsigned char)*value)) value++;
+  if (strlen(value) < 4) return false;
   return strncmp(value, "true", 4) == 0 &&
          (value[4] == '\0' || value[4] == '\r' || value[4] == '\n' || isspace((unsigned char)value[4]));
 }
 
 static bool load_treat_wheel_state(struct treat_wheel_state *state) {
   memset(state, 0, sizeof(*state));
-  FILE *fp = fopen(TW_STATE_PATH, "re");
+  FILE *fp = fopen(TW_STATE_PATH, "r");
   if (!fp) {
     PLOGE("Treat Wheel state unavailable");
     return false;
