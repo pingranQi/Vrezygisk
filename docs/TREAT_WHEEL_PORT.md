@@ -32,8 +32,6 @@ the normal package build.
 ## Excluded or not implemented
 
 - Maps parsing and maps hiding are not included.
-- `disable_prop_spoofing` is retained as a compatibility setting only; this
-  upstream revision has no property-spoofing execution path.
 - The upstream settings WebUI is not imported. Settings are edited in the
   persistent state file.
 - Companion-side crash checkpointing and status-file transitions were removed;
@@ -48,7 +46,7 @@ file is created on first boot and preserved across module updates. Set a
 `disable_...` value to `true` to disable that feature; set `ignoring=true`
 to make the plugin skip processing.
 
-The companion scans active module directories for ReVanced/Morphe `tw_config` files
+The embedded loader scans active module directories for ReVanced/Morphe `tw_config` files
 with:
 
 ```properties
@@ -87,4 +85,4 @@ make ROOT_IMPL=ksu all
 make ROOT_IMPL=apatch all
 ```
 
-Verify each ZIP contains `zygisk/arm64-v8a.so` and `treat_wheel/state`. On-device smoke testing should cover one app on and one app off the denylist, ReVanced with a valid `tw_config`, a module supplying custom fonts, and system_server startup. Inspect `logcat -s TreatWheel` for feature-specific failures and `dmesg | grep -i avc` for SELinux denials.
+Verify each ZIP contains `lib/arm64-v8a/libzygisk.so` and `treat_wheel/state`, and does not contain a standalone `zygisk/arm64-v8a.so`. On-device smoke testing should cover one app on and one app off the denylist, ReVanced with a valid `tw_config`, a module supplying custom fonts, and system_server startup. Inspect `logcat -s zygisk-core64` for feature-specific failures and `dmesg | grep -i avc` for SELinux denials.
