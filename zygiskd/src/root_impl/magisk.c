@@ -98,8 +98,22 @@ enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
   }
 
   char pkg[NAME_MAX + 1] = "com.topjohnwu.magisk";
-  if (output[0] != '\0')
-    snprintf(pkg, sizeof(pkg), "%s", output + strlen("value="));
+  if (output[0] != '\0') {
+    static const char prefix[] = "value=";
+    if (strncmp(output, prefix, sizeof(prefix) - 1) != 0) {
+      LOGE("Unexpected Magisk requester query output");
+      return UID_MANAGER_UNKNOWN;
+    }
+
+    const char *package_name = output + sizeof(prefix) - 1;
+    size_t package_len = strnlen(package_name, sizeof(output) - (sizeof(prefix) - 1));
+    if (package_len == 0 || package_len >= sizeof(pkg)) {
+      LOGE("Invalid Magisk requester package name");
+      return UID_MANAGER_UNKNOWN;
+    }
+
+    memcpy(pkg, package_name, package_len + 1);
+  }
 
   uid_t manager_uid = uid_from_pkg(pkg);
   if (!manager_uid) {
