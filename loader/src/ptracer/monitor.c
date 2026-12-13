@@ -740,12 +740,22 @@ void sigchld_listener_callback() {
 
           LOGV("Forked %ld", child_pid);
         } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) && tracing_state == STOPPING) {
-          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) PLOGE("failed to detach init");
+          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) {
+            PLOGE("failed to detach init");
 
-          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
+            /* Resume tracing if detach failed; never report a stopped monitor falsely. */
+            if (ptrace(PTRACE_CONT, 1, 0, 0) == -1) {
+              PLOGE("failed to resume init after detach failure");
+            } else {
+              tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+              monitor_stop_reason = NULL;
+            }
+          } else {
+            tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
+            LOGI("Stopped tracing init");
+          }
 
-          LOGI("Stopped tracing init");
-
+          update_status(NULL);
           continue;
         }
 
