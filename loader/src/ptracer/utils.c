@@ -594,7 +594,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
   if (!have_dynamic || dyn_size == 0 || dyn_size % sizeof(ElfW(Dyn)) != 0 ||
       min_vaddr == (ElfW(Addr))-1 ||
-      dyn_size > SIZE_MAX || dyn_size / sizeof(ElfW(Dyn)) > SIZE_MAX / sizeof(ElfW(Dyn))) {
+      dyn_size > SIZE_MAX) {
     LOGE("Invalid PT_DYNAMIC or PT_LOAD segments in %s", elf_path);
     goto cleanup;
   }
@@ -650,9 +650,8 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     goto cleanup;
   }
 
-  off_t rel_off = 0, symtab_off = 0, strtab_off = 0;
+  off_t rel_off = 0, strtab_off = 0;
   if (!elf_vaddr_to_off(phdr, eh.e_phnum, jmprel, (size_t)pltrelsz, st.st_size, &rel_off) ||
-      !elf_vaddr_to_off(phdr, eh.e_phnum, symtab, sizeof(ElfW(Sym)), st.st_size, &symtab_off) ||
       !elf_vaddr_to_off(phdr, eh.e_phnum, strtab, (size_t)strsz, st.st_size, &strtab_off)) {
     LOGE("Dynamic table points outside file-backed PT_LOAD segments in %s", elf_path);
     goto cleanup;
@@ -706,17 +705,11 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
     if (sym.st_name == 0 || sym.st_name >= strsz) continue;
 
-    ElfW(Addr) name_vaddr = strtab + sym.st_name;
-    if (name_vaddr < strtab) {
-      LOGE("String offset overflows address in %s", elf_path);
-      goto cleanup;
-    }
-
     size_t name_capacity = (size_t)(strsz - sym.st_name);
     if (name_capacity > 127) name_capacity = 127;
-    off_t name_off = 0;
-    if (!elf_vaddr_to_off(phdr, eh.e_phnum, name_vaddr, name_capacity, st.st_size, &name_off)) {
-      LOGE("Symbol name is outside file-backed PT_LOAD segments in %s", elf_path);
+    off_t name_off = strtab_off + (off_t)sym.st_name;
+    if (!file_range_valid(st.st_size, (uint64_t)name_off, name_capacity)) {
+      LOGE("Symbol name is outside the ELF file in %s", elf_path);
       goto cleanup;
     }
 
