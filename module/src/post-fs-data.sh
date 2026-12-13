@@ -76,7 +76,7 @@ if ! mkdir "$LOCKDIR" 2>/dev/null; then
 fi
 
 printf '%s\n' "$BOOT_ID" > "$LOCKDIR/boot_id"
-printf '%s\n' "$" > "$LOCKDIR/pid"
+printf '%s\n' "$$" > "$LOCKDIR/pid"
 trap 'rm -f "$LOCKDIR/boot_id" "$LOCKDIR/pid"; rmdir "$LOCKDIR" 2>/dev/null || true' EXIT
 
 # Do not tear down sockets owned by a monitor surviving a KernelSU soft reboot.
