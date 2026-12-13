@@ -817,13 +817,10 @@ void sigchld_listener_callback() {
           char program[PATH_MAX];
           if (get_program(pid, program, sizeof(program)) == -1) {
             LOGW("failed to get program %d", pid);
+          } else {
+            LOGV("%d program %s", pid, program);
 
-            continue;
-          }
-
-          LOGV("%d program %s", pid, program);
-
-          const char *tracer = NULL;
+            const char *tracer = NULL;
 
           do {
             if (tracing_state != TRACING) {
@@ -879,6 +876,7 @@ void sigchld_listener_callback() {
               }
             }
           } while (false);
+          }
         } else {
           char status_str[64];
           parse_status(sigchld_status, status_str, sizeof(status_str));
