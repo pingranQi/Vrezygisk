@@ -1173,8 +1173,7 @@ void init_monitor() {
 
   if (!prepare_environment()) exit(1);
 
-  if (!claim_init_tracer()) exit(1);
-
+  /* Bring up every failure-prone listener before seizing init. */
   if (!monitor_events_init()) exit(1);
 
   if (!rezygiskd_listener_init()) {
@@ -1199,6 +1198,14 @@ void init_monitor() {
 
   if (!monitor_events_register_event(sigchld_listener_callback,
                                      sigchld_signal_fd, EPOLLIN | EPOLLET)) {
+    rezygiskd_listener_stop();
+    sigchld_listener_stop();
+    monitor_events_destroy();
+    exit(1);
+  }
+
+  /* Do not leave init seized if listener setup failed. */
+  if (!claim_init_tracer()) {
     rezygiskd_listener_stop();
     sigchld_listener_stop();
     monitor_events_destroy();
