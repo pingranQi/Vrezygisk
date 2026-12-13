@@ -314,122 +314,102 @@ void rezygiskd_listener_callback() {
 
         LOGD("Received %s info", daemon_name);
 
-        /* INFO: Don't try to parse the data if too small */
-        if (msg->len != (size_t)nread - sizeof(struct rzd_msg_header) || msg->len < sizeof(struct rzd_info_payload)) {
+        /* Validate the complete payload before touching the currently published state. */
+        if (msg->len != (size_t)nread - sizeof(struct rzd_msg_header) ||
+            msg->len < sizeof(struct rzd_info_payload)) {
           LOGE("truncated %s info", daemon_name);
-
           break;
-        }
-
-        struct environment_information *environment_information = msg->cmd == DAEMON64_SET_INFO ? &environment_information64 : &environment_information32;
-        if (environment_information->root_impl) {
-          LOGD("freeing old %s root impl", daemon_name);
-
-          free((void *)environment_information->root_impl);
-          environment_information->root_impl = NULL;
         }
 
         struct rzd_info_payload *info = (void *)msg->data;
-        environment_information->root_impl = strndup(info->impl, sizeof(info->impl));
-        if (environment_information->root_impl == NULL) {
-          PLOGE("malloc %s root impl", daemon_name);
-
-          break;
-        }
-
-        LOGD("%s root impl: %s", daemon_name, environment_information->root_impl);
-
-        if (environment_information->modules) {
-          LOGD("freeing old %s modules", daemon_name);
-
-          for (size_t i = 0; i < environment_information->modules_len; i++) {
-            free((void *)environment_information->modules[i]);
-          }
-
-          free((void *)environment_information->modules);
-          environment_information->modules = NULL;
-          environment_information->modules_len = 0;
-        }
-
         size_t modules_data_len = (size_t)msg->len - sizeof(struct rzd_info_payload);
         if ((size_t)info->modules_count > modules_data_len ||
             (size_t)info->modules_count > SIZE_MAX / sizeof(char *)) {
           LOGE("Invalid %s module count: %u for %zu payload bytes",
                daemon_name, info->modules_count, modules_data_len);
-
-          free((void *)environment_information->root_impl);
-          environment_information->root_impl = NULL;
           break;
         }
 
-        environment_information->modules_len = info->modules_count;
-        environment_information->modules = info->modules_count > 0
-            ? malloc((size_t)info->modules_count * sizeof(char *)) : NULL;
-        if (info->modules_count > 0 && environment_information->modules == NULL) {
-          PLOGE("malloc %s modules", daemon_name);
-
-          free((void *)environment_information->root_impl);
-          environment_information->root_impl = NULL;
-          environment_information->modules_len = 0;
+        struct environment_information new_info = { 0 };
+        new_info.root_impl = strndup(info->impl, sizeof(info->impl));
+        if (new_info.root_impl == NULL) {
+          PLOGE("malloc %s root impl", daemon_name);
           break;
         }
+
+        if (info->modules_count > 0) {
+          new_info.modules = calloc((size_t)info->modules_count, sizeof(char *));
+          if (new_info.modules == NULL) {
+            PLOGE("malloc %s modules", daemon_name);
+            free(new_info.root_impl);
+            break;
+          }
+        }
+        new_info.modules_len = info->modules_count;
 
         char *raw_modules = info->data;
         char *end = (char *)msg + nread;
+        bool valid = true;
 
-        /* Every entry must contain a NUL byte within the datagram. */
-        size_t i;
-        for (i = 0; i < environment_information->modules_len; i++) {
+        /* Parse into a zero-initialized temporary array; cleanup is safe after any partial failure. */
+        for (size_t i = 0; i < new_info.modules_len; i++) {
           if (raw_modules >= end) {
-            LOGE("Found truncated %s modules, expected %u, got %zu", daemon_name, environment_information->modules_len, i);
-
-            goto set_info_modules_cleanup;
+            LOGE("Found truncated %s modules, expected %u, got %zu",
+                 daemon_name, new_info.modules_len, i);
+            valid = false;
+            break;
           }
 
           char *terminator = memchr(raw_modules, '\0', (size_t)(end - raw_modules));
           if (terminator == NULL) {
             LOGE("Unterminated %s module name at index %zu", daemon_name, i);
-            goto set_info_modules_cleanup;
+            valid = false;
+            break;
           }
 
           size_t module_name_len = (size_t)(terminator - raw_modules);
-          environment_information->modules[i] = malloc(module_name_len + 1);
-          if (environment_information->modules[i] == NULL) {
+          new_info.modules[i] = malloc(module_name_len + 1);
+          if (new_info.modules[i] == NULL) {
             PLOGE("malloc %s module name", daemon_name);
-
-            goto set_info_modules_cleanup;
+            valid = false;
+            break;
           }
-          memcpy((void *)environment_information->modules[i], raw_modules, module_name_len + 1);
-
-          LOGD("%s module %zu: %s", daemon_name, i, environment_information->modules[i]);
+          memcpy(new_info.modules[i], raw_modules, module_name_len + 1);
+          LOGD("%s module %zu: %s", daemon_name, i, new_info.modules[i]);
 
           raw_modules = terminator + 1;
         }
 
-        struct rezygiskd_status *daemon_status =
-            msg->cmd == DAEMON64_SET_INFO ? &status64 : &status32;
-        if (daemon_status->daemon_error_info != NULL) {
-          free(daemon_status->daemon_error_info);
-          daemon_status->daemon_error_info = NULL;
+        if (!valid) {
+          for (size_t i = 0; i < new_info.modules_len; i++)
+            free(new_info.modules ? new_info.modules[i] : NULL);
+          free(new_info.modules);
+          free(new_info.root_impl);
+          break;
         }
 
+        /* Atomic publication: swap the fully constructed snapshot, then retire the old one. */
+        struct environment_information *current =
+            msg->cmd == DAEMON64_SET_INFO ? &environment_information64 : &environment_information32;
+        struct environment_information old_info = *current;
+        *current = new_info;
+
+        LOGD("%s root impl: %s", daemon_name, current->root_impl);
+        for (size_t i = 0; i < current->modules_len; i++)
+          LOGD("%s module %zu: %s", daemon_name, i, current->modules[i]);
+
+        for (size_t i = 0; i < old_info.modules_len; i++)
+          free(old_info.modules ? old_info.modules[i] : NULL);
+        free(old_info.modules);
+        free(old_info.root_impl);
+
+        struct rezygiskd_status *daemon_status =
+            msg->cmd == DAEMON64_SET_INFO ? &status64 : &status32;
+        free(daemon_status->daemon_error_info);
+        daemon_status->daemon_error_info = NULL;
+
         update_status(NULL);
-
         break;
-
-        set_info_modules_cleanup:
-          free((void *)environment_information->root_impl);
-          environment_information->root_impl = NULL;
-
-          for (size_t j = 0; j < i; j++) {
-            free((void *)environment_information->modules[j]);
-          }
-
-          free((void *)environment_information->modules);
-          environment_information->modules = NULL;
-          environment_information->modules_len = 0;
-
-          break;
       }
       case DAEMON64_SET_ERROR_INFO:
       case DAEMON32_SET_ERROR_INFO: {
