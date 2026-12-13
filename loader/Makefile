@@ -29,7 +29,9 @@ COMMON_LDFLAGS = -static-libstdc++ -Wl,--build-id=sha1 -Wl,--no-rosegment       
 COMMON_SRCS = src/common/daemon.c src/common/elf_util.c   \
 			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c
 INJECTOR_SRCS = src/injector/alloc.c src/injector/cpp_strings.c src/injector/entry.c \
-                src/injector/hook.c src/injector/ptrace_clear.c src/injector/hiding.c
+                src/injector/hook.c src/injector/ptrace_clear.c src/injector/hiding.c \
+                src/injector/treat_wheel/treat_wheel.c src/injector/treat_wheel/hiding.c \
+                src/injector/treat_wheel/elf_util.c src/injector/treat_wheel/utils.c
 PTRACER_SRCS = src/ptracer/main.c src/ptracer/monitor.c src/ptracer/monitor_event_loop.c src/ptracer/ptracer.c \
 			   src/ptracer/remote_csoloader.c src/ptracer/utils.c
 
@@ -50,7 +52,7 @@ PLTI_DIR = src/external/plti
 CSOLOADER_DIR = src/external/csoloader
 
 COMMON_INCLUDES = -Isrc/include
-INJECTOR_INCLUDES = -Isrc/include -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
+INJECTOR_INCLUDES = -Isrc/include -Isrc/injector/treat_wheel -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
 
 .PHONY: all arch clean
 
@@ -89,7 +91,7 @@ $(OBJ_DIR)/common/%.o: src/common/%.c
 $(OBJ_DIR)/injector/%.o: src/injector/%.c
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
-		$(INJECTOR_INCLUDES) -Dzygisk_EXPORTS -fPIC -c $< -o $@
+		$(INJECTOR_INCLUDES) -Dzygisk_EXPORTS -DIS_ZYGISK_LIB -DUTILS_NO_SSL -fPIC -c $< -o $@
 
 $(OBJ_DIR)/ptracer/%.o: src/ptracer/%.c
 	@mkdir -p $(dir $@)
