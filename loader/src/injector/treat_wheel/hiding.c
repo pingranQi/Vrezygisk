@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <string.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <mntent.h>
