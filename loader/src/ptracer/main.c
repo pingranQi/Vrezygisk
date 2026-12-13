@@ -40,7 +40,8 @@ int main(int argc, char **argv) {
 
       if (!trace_zygote((int)pid)) {
         if (!rz_pidfd_signal_checked((pid_t)pid, target_starttime, SIGKILL)) {
-          PLOGW("pidfd signal failed for target %d; refusing unsafe PID-based fallback", (int)pid);
+          LOGW("pidfd signal failed for target %d; refusing unsafe PID-based fallback: %s",
+               (int)pid, strerror(errno));
         }
         return 1;
       }
