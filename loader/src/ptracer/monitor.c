@@ -547,6 +547,7 @@ static bool ensure_daemon_created(bool is_64bit) {
     }                                                             \
     free(status##abi.daemon_error_info);                          \
     status##abi.daemon_error_info = new_error_info;               \
+    update_status(NULL);                                          \
                                                                   \
     continue;                                                     \
   }
