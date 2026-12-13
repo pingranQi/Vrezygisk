@@ -1247,15 +1247,37 @@ static void rz_fork_post(struct zygisk_context *ctx __attribute__((unused))) {
 }
 
 /*
- * RemoveModule compacts the daemon's module array. Keep the daemon-side index
- * separate from the immutable ms.modules snapshot: a successful removal keeps
- * the same index for the next original module, while a failed removal does not.
+ * RemoveModule compacts the daemon's module array. A lost/truncated reply is
+ * ambiguous: the daemon may already have removed the module. Re-read the list
+ * and locate the next immutable snapshot path instead of guessing whether the
+ * index advanced. Abort further loading if the next module cannot be located.
  */
-static void remove_failed_daemon_module(size_t *daemon_index) {
-  if (!rezygiskd_remove_module(*daemon_index)) {
-    LOGW("Failed to remove unavailable daemon module at index %zu", *daemon_index);
-    (*daemon_index)++;
+static bool remove_failed_daemon_module(size_t *daemon_index,
+                                        const char *next_lib_path) {
+  if (rezygiskd_remove_module(*daemon_index)) return true;
+  if (next_lib_path == NULL) return true;
+
+  struct zygisk_modules current;
+  if (!rezygiskd_read_modules(&current)) {
+    LOGE("Cannot reconcile daemon module indices after failed RemoveModule");
+    return false;
   }
+
+  bool found = false;
+  for (size_t i = 0; i < current.modules_count; ++i) {
+    if (strcmp(current.modules[i], next_lib_path) == 0) {
+      *daemon_index = i;
+      found = true;
+      break;
+    }
+  }
+
+  free_modules(&current);
+  if (!found) {
+    LOGE("Cannot locate next daemon module after failed RemoveModule: %s",
+         next_lib_path);
+  }
+  return found;
 }
 
 static bool load_modules_only(void) {
@@ -1293,7 +1315,12 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      remove_failed_daemon_module(&daemon_index);
+      if (!remove_failed_daemon_module(
+              &daemon_index,
+              i + 1 < ms.modules_count ? ms.modules[i + 1] : NULL)) {
+        free_modules(&ms);
+        return false;
+      }
 
       continue;
     }
@@ -1304,7 +1331,12 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      remove_failed_daemon_module(&daemon_index);
+      if (!remove_failed_daemon_module(
+              &daemon_index,
+              i + 1 < ms.modules_count ? ms.modules[i + 1] : NULL)) {
+        free_modules(&ms);
+        return false;
+      }
 
       continue;
     }
@@ -1318,7 +1350,12 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      remove_failed_daemon_module(&daemon_index);
+      if (!remove_failed_daemon_module(
+              &daemon_index,
+              i + 1 < ms.modules_count ? ms.modules[i + 1] : NULL)) {
+        free_modules(&ms);
+        return false;
+      }
 
       continue;
     }
