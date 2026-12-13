@@ -29,6 +29,10 @@ build_and_run() {
   "$ROOT_DIR/tests/host/test_monitor_event_loop.c" -o "$TMP_DIR/test_monitor_event_loop"
 "$TMP_DIR/test_monitor_event_loop"
 
+# P1: /proc/<pid>/stat parser handles ')' and embedded newlines in comm.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_proc_stat.c" -o "$TMP_DIR/test_proc_stat"
+"$TMP_DIR/test_proc_stat"
+
 # P1: exact zygote host matching is shared by monitor and regression tests.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_zygote_targets.c" -o "$TMP_DIR/test_zygote_targets"
 "$TMP_DIR/test_zygote_targets"
