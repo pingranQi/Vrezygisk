@@ -26,6 +26,7 @@
 #include "hiding.h"
 #include "misc.h"
 #include "module.h"
+#include "treat_wheel/treat_wheel.h"
 
 #include "art_method.h"
 #include "cpp_strings.h"
@@ -1450,10 +1451,16 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
   */
   if (!in_denylist && FLAG_GET(ctx, DO_REVERT_UNMOUNT))
     update_mnt_ns(Clean, false);
+
+  /* Treat Wheel is embedded and runs after third-party pre-specialize callbacks. */
+  treat_wheel_pre(ctx->env, ctx->info_flags, ctx->process);
 }
 
 static void rz_app_specialize_post(struct zygisk_context *ctx) {
   rz_run_modules_post(ctx);
+
+  /* Run the embedded post-specialize cleanup after third-party module callbacks. */
+  treat_wheel_post(ctx->env, ctx->info_flags);
 
   /* Module mappings are only final after callbacks. Hide private /data/adb
    * mappings in processes whose mount namespace was reverted. */
