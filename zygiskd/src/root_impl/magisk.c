@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <unistd.h>
 
 #include "magisk.h"
@@ -50,8 +51,17 @@ void magisk_get_existence(struct root_impl_state *state) {
     return;
   }
 
-  if (atoi(magisk_version) >= MIN_MAGISK_VERSION) state->state = Supported;
-  else state->state = TooOld;
+  char *version_end = NULL;
+  errno = 0;
+  long parsed_version = strtol(magisk_version, &version_end, 10);
+  if (errno != 0 || version_end == magisk_version || *version_end != '\0' ||
+      parsed_version < 1 || parsed_version > INT_MAX) {
+    LOGE("Invalid Magisk version output: %s", magisk_version);
+    state->state = Abnormal;
+    return;
+  }
+
+  state->state = parsed_version >= MIN_MAGISK_VERSION ? Supported : TooOld;
 }
 
 bool magisk_uid_granted_root(uid_t uid) {
