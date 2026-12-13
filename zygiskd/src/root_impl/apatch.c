@@ -2,6 +2,8 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
+#include <limits.h>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -113,6 +115,14 @@ bool _apatch_get_package_config(struct packages_config *restrict config) {
   }
 
   while (fgets(line, sizeof(line), fp) != NULL) {
+    if (config->size >= SIZE_MAX / sizeof(struct package_config)) {
+      LOGE("APatch package_config entry count overflow");
+      _apatch_free_package_config(config);
+      fclose(fp);
+      errno = EOVERFLOW;
+      return false;
+    }
+
     struct package_config *tmp_configs = realloc(config->configs, (config->size + 1) * sizeof(struct package_config));
     if (tmp_configs == NULL) {
       LOGE("Failed to realloc APatch config struct: %s", strerror(errno));
@@ -135,7 +145,19 @@ bool _apatch_get_package_config(struct packages_config *restrict config) {
     if (allow_str == NULL) continue;
 
     const char *uid_str = strtok_r(NULL, ",", &save_ptr);
-    if (uid_str == NULL) continue;
+    if (uid_str == NULL || uid_str[0] < '0' || uid_str[0] > '9') continue;
+
+    char *uid_end = NULL;
+    errno = 0;
+    unsigned long parsed_uid = strtoul(uid_str, &uid_end, 10);
+    while (uid_end != NULL && (*uid_end == ' ' || *uid_end == '\t' ||
+                               *uid_end == '\r' || *uid_end == '\n'))
+      uid_end++;
+    if (errno != 0 || uid_end == uid_str || uid_end == NULL ||
+        *uid_end != '\0' || parsed_uid > UINT_MAX) {
+      LOGW("Skipping APatch package_config row with invalid UID");
+      continue;
+    }
 
     config->configs[config->size].process = strdup(process_str);
     if (config->configs[config->size].process == NULL) {
@@ -146,14 +168,22 @@ bool _apatch_get_package_config(struct packages_config *restrict config) {
 
       return false;
     }
-    config->configs[config->size].uid = (uid_t)atoi(uid_str);
+    config->configs[config->size].uid = (uid_t)parsed_uid;
     config->configs[config->size].root_granted = strcmp(allow_str, "1") == 0;
     config->configs[config->size].umount_needed = strcmp(exclude_str, "1") == 0;
 
     config->size++;
   }
 
+  bool read_failed = ferror(fp);
+  int read_errno = errno;
   fclose(fp);
+  if (read_failed) {
+    errno = read_errno;
+    LOGE("Failed reading APatch package_config: %s", strerror(errno));
+    _apatch_free_package_config(config);
+    return false;
+  }
 
   return true;
 }
