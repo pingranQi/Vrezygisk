@@ -271,7 +271,7 @@ bool trace_zygote(int pid) {
     LOGD("inject done, continue process");
     if (kill(pid, SIGCONT) == -1) {
       PLOGE("kill after injection");
-      detach_tracee(pid, SIGCONT);
+      (void)detach_tracee(pid, SIGCONT);
       return false;
     }
 
@@ -293,7 +293,7 @@ bool trace_zygote(int pid) {
         */
         if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
           PLOGE("PTRACE_SYSCALL before final detach");
-          detach_tracee(pid, SIGCONT);
+          (void)detach_tracee(pid, SIGCONT);
           return false;
         }
 
@@ -305,6 +305,12 @@ bool trace_zygote(int pid) {
 
         if (!detach_tracee(pid, SIGCONT))
           return false;
+      } else {
+        char status_str[64];
+        parse_status(status, status_str, sizeof(status_str));
+        LOGE("Expected SIGCONT after injection, found: %s", status_str);
+        (void)detach_tracee(pid, SIGCONT);
+        return false;
       }
     } else {
       char status_str[64];
@@ -322,7 +328,7 @@ bool trace_zygote(int pid) {
 
     LOGE("Expected SIGSTOP (event: EVENT_STOP), found: %s", status_str);
 
-    detach_tracee(pid, SIGCONT);
+    (void)detach_tracee(pid, SIGCONT);
 
     return false;
   }
