@@ -20,8 +20,6 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--restart") == 0) do_restart = true;
       }
 
-      if (do_restart) rezygiskd_zygote_restart();
-
       errno = 0;
       char *pid_end = NULL;
       long pid = strtol(argv[2], &pid_end, 10);
@@ -30,6 +28,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[ReZygisk] Refusing invalid or non-ARM64 target PID: %s\n", argv[2]);
         return 2;
       }
+
+      if (do_restart) rezygiskd_zygote_restart();
 
       if (!trace_zygote((int)pid)) {
         kill(pid, SIGKILL);
