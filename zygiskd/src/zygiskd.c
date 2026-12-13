@@ -200,7 +200,7 @@ static int create_daemon_socket(void) {
 
 static int spawn_companion(char *restrict argv[], char *restrict name, int lib_fd) {
   int sockets[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == -1) {
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == -1) {
     LOGE("Failed creating socket pair.");
 
     return -1;
@@ -410,7 +410,7 @@ void zygiskd_start(char *restrict argv[]) {
 
   bool first_process = true;
   while (1) {
-    int client_fd = accept(socket_fd, NULL, NULL);
+    int client_fd = accept4(socket_fd, NULL, NULL, SOCK_CLOEXEC);
     if (client_fd == -1) {
       LOGE("accept: %s", strerror(errno));
 
@@ -660,7 +660,7 @@ void zygiskd_start(char *restrict argv[]) {
         char module_dir[PATH_MAX];
         snprintf(module_dir, PATH_MAX, "%s/%s", PATH_MODULES_DIR, context.modules[index].name);
 
-        int fd = open(module_dir, O_RDONLY);
+        int fd = open(module_dir, O_RDONLY | O_CLOEXEC);
         if (fd == -1) {
           LOGE("Failed opening module directory \"%s\": %s", module_dir, strerror(errno));
 
