@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
 
       if (do_restart) rezygiskd_zygote_restart();
 
-      if (!trace_zygote((int)pid)) {
+      if (!trace_zygote((int)pid, target_starttime)) {
         if (!rz_pidfd_signal_checked((pid_t)pid, target_starttime, SIGKILL)) {
           LOGW("pidfd signal failed for target %d; refusing unsafe PID-based fallback: %s",
                (int)pid, strerror(errno));
