@@ -93,14 +93,14 @@ bool magisk_uid_should_umount(const char *const process) {
   char escaped[2 * PROCESS_NAME_MAX_LEN + 1];
   size_t escaped_len = 0;
   for (size_t i = 0; i < process_len; i++) {
-    if (process[i] == '"') escaped[escaped_len++] = '"';
+    if (process[i] == '\'') escaped[escaped_len++] = '\'';
     escaped[escaped_len++] = process[i];
   }
   escaped[escaped_len] = '\0';
 
   char sqlite_cmd[128 + sizeof(escaped)];
   int query_len = snprintf(sqlite_cmd, sizeof(sqlite_cmd),
-      "SELECT 1 FROM denylist WHERE \"%s\" LIKE process || '%%' LIMIT 1", escaped);
+      "SELECT 1 FROM denylist WHERE '%s' LIKE process || '%%' LIMIT 1", escaped);
   if (query_len < 0 || (size_t)query_len >= sizeof(sqlite_cmd)) {
     LOGE("Magisk denylist query exceeds its buffer");
     return false;
