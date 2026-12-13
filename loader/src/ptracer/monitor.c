@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <limits.h>
+#include <stdint.h>
 #include <signal.h>
 #include <string.h>
 #include <time.h>
@@ -183,6 +184,7 @@ struct rzd_msg_header {
 } __attribute__((packed));
 
 #define LONGEST_ROOT_IMPL_NAME sizeof("KernelSU Next")
+#define MAX_RZD_DATAGRAM_SIZE (1024U * 1024U)
 
 struct rzd_info_payload {
   char impl[LONGEST_ROOT_IMPL_NAME];
@@ -194,10 +196,20 @@ void rezygiskd_listener_callback() {
   while (1) {
     ssize_t dlen = recv(monitor_sock_fd, NULL, 0, MSG_PEEK | MSG_TRUNC);
     if (dlen == -1) {
-      if (errno == EINTR || errno == EWOULDBLOCK) break;
+      if (errno == EINTR) continue;
+      if (errno == EWOULDBLOCK) break;
 
       PLOGE("recv socket size");
 
+      break;
+    }
+
+    if ((size_t)dlen > MAX_RZD_DATAGRAM_SIZE) {
+      LOGE("Discarding oversized monitor datagram: %zd bytes", dlen);
+
+      /* A one-byte read consumes the complete SOCK_DGRAM packet. */
+      char tmp;
+      recv(monitor_sock_fd, &tmp, sizeof(tmp), 0);
       continue;
     }
 
@@ -224,16 +236,15 @@ void rezygiskd_listener_callback() {
 
     ssize_t nread = recv(monitor_sock_fd, msg, (size_t)dlen, 0);
     if (nread == -1) {
-      if (errno == EINTR || errno == EWOULDBLOCK) {
-        free(msg);
-
-        break;
-      }
-
-      PLOGE("recv socket");
+      int saved_errno = errno;
       free(msg);
 
-      continue;
+      if (saved_errno == EINTR) continue;
+      if (saved_errno == EWOULDBLOCK) break;
+
+      errno = saved_errno;
+      PLOGE("recv socket");
+      break;
     }
 
     if (nread != dlen) {
@@ -339,21 +350,33 @@ void rezygiskd_listener_callback() {
           environment_information->modules = NULL;
         }
 
+        size_t modules_data_len = (size_t)msg->len - sizeof(struct rzd_info_payload);
+        if ((size_t)info->modules_count > modules_data_len ||
+            (size_t)info->modules_count > SIZE_MAX / sizeof(char *)) {
+          LOGE("Invalid %s module count: %u for %zu payload bytes",
+               daemon_name, info->modules_count, modules_data_len);
+
+          free((void *)environment_information->root_impl);
+          environment_information->root_impl = NULL;
+          break;
+        }
+
         environment_information->modules_len = info->modules_count;
-        environment_information->modules = info->modules_count > 0 ? malloc(info->modules_count * sizeof(char *)) : NULL;
+        environment_information->modules = info->modules_count > 0
+            ? malloc((size_t)info->modules_count * sizeof(char *)) : NULL;
         if (info->modules_count > 0 && environment_information->modules == NULL) {
           PLOGE("malloc %s modules", daemon_name);
 
           free((void *)environment_information->root_impl);
           environment_information->root_impl = NULL;
-
+          environment_information->modules_len = 0;
           break;
         }
 
         char *raw_modules = info->data;
         char *end = (char *)msg + nread;
 
-        /* INFO: Retrieve the list of n NULL-terminated strings, one after the other */
+        /* Every entry must contain a NUL byte within the datagram. */
         size_t i;
         for (i = 0; i < environment_information->modules_len; i++) {
           if (raw_modules >= end) {
@@ -362,16 +385,24 @@ void rezygiskd_listener_callback() {
             goto set_info_modules_cleanup;
           }
 
-          environment_information->modules[i] = strndup(raw_modules, (size_t)(end - raw_modules));
+          char *terminator = memchr(raw_modules, '\0', (size_t)(end - raw_modules));
+          if (terminator == NULL) {
+            LOGE("Unterminated %s module name at index %zu", daemon_name, i);
+            goto set_info_modules_cleanup;
+          }
+
+          size_t module_name_len = (size_t)(terminator - raw_modules);
+          environment_information->modules[i] = malloc(module_name_len + 1);
           if (environment_information->modules[i] == NULL) {
             PLOGE("malloc %s module name", daemon_name);
 
             goto set_info_modules_cleanup;
           }
+          memcpy((void *)environment_information->modules[i], raw_modules, module_name_len + 1);
 
           LOGD("%s module %zu: %s", daemon_name, i, environment_information->modules[i]);
 
-          raw_modules += strlen(environment_information->modules[i]) + 1;
+          raw_modules = terminator + 1;
         }
 
         update_status(NULL);
@@ -388,6 +419,7 @@ void rezygiskd_listener_callback() {
 
           free((void *)environment_information->modules);
           environment_information->modules = NULL;
+          environment_information->modules_len = 0;
 
           break;
       }
