@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <inttypes.h>
 #include <linux/limits.h>
@@ -203,6 +204,13 @@ void align_stack(struct user_regs_struct *regs, long preserve) {
 }
 
 uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_addr, uintptr_t return_addr, long *args, size_t args_size) {
+  if (pid <= 0 || regs == NULL || func_addr == 0 || (args_size != 0 && args == NULL) ||
+      args_size > (size_t)LONG_MAX / sizeof(long)) {
+    errno = EINVAL;
+    LOGE("invalid remote_call arguments");
+    return 0;
+  }
+
   align_stack(regs, 0);
 
   LOGV("calling remote function %" PRIxPTR " args %zu", func_addr, args_size);
@@ -219,104 +227,116 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
     if (args_size >= 5) regs->r8 = args[4];
     if (args_size >= 6) regs->r9 = args[5];
     if (args_size > 6) {
-      long remain = (args_size - 6L) * sizeof(long);
-      align_stack(regs, remain);
+      size_t remain = (args_size - 6) * sizeof(long);
+      align_stack(regs, (long)remain);
 
-      if (write_proc(pid, (uintptr_t) regs->REG_SP, &args[6], remain) != remain)
-        LOGE("failed to push arguments");
+      if (write_proc(pid, (uintptr_t)regs->REG_SP, &args[6], remain) != (ssize_t)remain) {
+        LOGE("failed to push x86_64 stack arguments");
+        return 0;
+      }
     }
 
     regs->REG_SP -= sizeof(long);
-
-    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr))
-      LOGE("failed to write return addr");
-
+    if (write_proc(pid, (uintptr_t)regs->REG_SP, &return_addr, sizeof(return_addr)) != (ssize_t)sizeof(return_addr)) {
+      LOGE("failed to write x86_64 return address");
+      return 0;
+    }
     regs->REG_IP = func_addr;
   #elif defined(__i386__)
     if (args_size > 0) {
-      long remain = (args_size) * sizeof(long);
-      align_stack(regs, remain);
+      size_t remain = args_size * sizeof(long);
+      align_stack(regs, (long)remain);
 
-      if (write_proc(pid, (uintptr_t) regs->REG_SP, args, remain) != remain)
-        LOGE("failed to push arguments");
+      if (write_proc(pid, (uintptr_t)regs->REG_SP, args, remain) != (ssize_t)remain) {
+        LOGE("failed to push i386 stack arguments");
+        return 0;
+      }
     }
 
     regs->REG_SP -= sizeof(long);
-
-    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr))
-      LOGE("failed to write return addr");
-
+    if (write_proc(pid, (uintptr_t)regs->REG_SP, &return_addr, sizeof(return_addr)) != (ssize_t)sizeof(return_addr)) {
+      LOGE("failed to write i386 return address");
+      return 0;
+    }
     regs->REG_IP = func_addr;
   #elif defined(__aarch64__)
-    for (size_t i = 0; i < args_size && i < 8; i++) {
+    for (size_t i = 0; i < args_size && i < 8; i++)
       regs->regs[i] = args[i];
-    }
 
     if (args_size > 8) {
-      long remain = (args_size - 8) * sizeof(long);
-      align_stack(regs, remain);
+      size_t remain = (args_size - 8) * sizeof(long);
+      align_stack(regs, (long)remain);
 
-      write_proc(pid, (uintptr_t)regs->REG_SP, &args[8], remain);
+      if (write_proc(pid, (uintptr_t)regs->REG_SP, &args[8], remain) != (ssize_t)remain) {
+        LOGE("failed to push AArch64 stack arguments");
+        return 0;
+      }
     }
 
     regs->regs[30] = return_addr;
     regs->REG_IP = func_addr;
   #elif defined(__arm__)
-    for (size_t i = 0; i < args_size && i < 4; i++) {
+    for (size_t i = 0; i < args_size && i < 4; i++)
       regs->uregs[i] = args[i];
-    }
 
     if (args_size > 4) {
-      long remain = (args_size - 4) * sizeof(long);
-      align_stack(regs, remain);
+      size_t remain = (args_size - 4) * sizeof(long);
+      align_stack(regs, (long)remain);
 
-      write_proc(pid, (uintptr_t)regs->REG_SP, &args[4], remain);
+      if (write_proc(pid, (uintptr_t)regs->REG_SP, &args[4], remain) != (ssize_t)remain) {
+        LOGE("failed to push ARM stack arguments");
+        return 0;
+      }
     }
 
     regs->uregs[14] = return_addr;
     regs->REG_IP = func_addr;
 
     unsigned long CPSR_T_MASK = 1lu << 5;
-
     if ((regs->REG_IP & 1) != 0) {
-      regs->REG_IP = regs->REG_IP & ~1;
-      regs->uregs[16] = regs->uregs[16] | CPSR_T_MASK;
+      regs->REG_IP &= ~1;
+      regs->uregs[16] |= CPSR_T_MASK;
     } else {
-      regs->uregs[16] = regs->uregs[16] & ~CPSR_T_MASK;
+      regs->uregs[16] &= ~CPSR_T_MASK;
     }
   #endif
 
   if (!set_regs(pid, regs)) {
     LOGE("failed to set regs");
-
     return 0;
   }
 
-  ptrace(PTRACE_CONT, pid, 0, 0);
+  if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
+    PLOGE("PTRACE_CONT for remote call");
+    return 0;
+  }
 
-  int status;
+  int status = 0;
   wait_for_trace(pid, &status, __WALL);
+  if (!WIFSTOPPED(status)) {
+    char status_str[64];
+    parse_status(status, status_str, sizeof(status_str));
+    LOGE("tracee did not stop after remote call: %s", status_str);
+    return 0;
+  }
+
   if (!get_regs(pid, regs)) {
     LOGE("failed to get regs after call");
-
     return 0;
   }
 
   if (WSTOPSIG(status) == SIGSEGV) {
     if ((uintptr_t)regs->REG_IP != return_addr) {
-      LOGE("wrong return addr %p", (void *) regs->REG_IP);
-
+      LOGE("wrong return addr %p", (void *)regs->REG_IP);
       return 0;
     }
 
     return regs->REG_RET;
-  } else {
-    char status_str[64];
-    parse_status(status, status_str, sizeof(status_str));
-
-    LOGE("stopped by other reason %s at addr %p", status_str, (void *)regs->REG_IP);
   }
 
+  char status_str[64];
+  parse_status(status, status_str, sizeof(status_str));
+  LOGE("stopped by other reason %s at addr %p", status_str, (void *)regs->REG_IP);
   return 0;
 }
 
