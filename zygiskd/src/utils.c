@@ -675,6 +675,17 @@ bool umount_root(struct root_impl impl) {
   return true;
 }
 
+static void reap_mount_namespace_child(pid_t pid) {
+  int status;
+  pid_t waited;
+  do {
+    waited = waitpid(pid, &status, 0);
+  } while (waited == -1 && errno == EINTR);
+
+  if (waited != pid)
+    LOGE("waitpid mount namespace child %d: %s", pid, strerror(errno));
+}
+
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
   if (pid <= 0 || (mns_state != Clean && mns_state != Mounted)) {
     errno = EINVAL;
@@ -766,6 +777,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to read from socket_parent: %s", strerror(errno));
 
     close(socket_parent);
+    reap_mount_namespace_child(fork_pid);
 
     return -1;
   }
@@ -774,6 +786,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to umount root");
 
     close(socket_parent);
+    reap_mount_namespace_child(fork_pid);
 
     return -1;
   }
@@ -786,6 +799,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("open: %s", strerror(errno));
 
     close(socket_parent);
+    reap_mount_namespace_child(fork_pid);
 
     return -1;
   }
@@ -796,6 +810,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
 
     close(ns_fd);
     close(socket_parent);
+    reap_mount_namespace_child(fork_pid);
 
     return -1;
   }
@@ -804,15 +819,12 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to close socket_parent: %s", strerror(errno));
 
     close(ns_fd);
+    reap_mount_namespace_child(fork_pid);
 
     return -1;
   }
 
-  if (waitpid(fork_pid, NULL, 0) == -1) {
-    LOGE("waitpid: %s", strerror(errno));
-
-    return -1;
-  }
+  reap_mount_namespace_child(fork_pid);
 
   if (mns_state == Clean) clean_namespace_fd = ns_fd;
   else if (mns_state == Mounted) mounted_namespace_fd = ns_fd;
