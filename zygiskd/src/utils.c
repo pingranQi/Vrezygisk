@@ -520,13 +520,17 @@ bool check_unix_socket(int fd, bool block) {
   };
 
   int timeout = block ? -1 : 0;
-  if (poll(&pfd, 1, timeout) == -1) {
-    LOGE("poll: %s", strerror(errno));
+  int ret;
+  do {
+    ret = poll(&pfd, 1, timeout);
+  } while (ret == -1 && errno == EINTR);
 
+  if (ret == -1) {
+    LOGE("poll: %s", strerror(errno));
     return false;
   }
 
-  return pfd.revents & ~POLLIN ? false : true;
+  return (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0;
 }
 
 /* INFO: Cannot use restrict here as execv does not have restrict */
