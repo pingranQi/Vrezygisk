@@ -1,4 +1,6 @@
 #include <stdlib.h>
+#include <errno.h>
+#include <limits.h>
 #include <string.h>
 
 #include "root_impl/common.h"
@@ -18,9 +20,16 @@ int main(int argc, char *argv[]) {
         return 1;
       }
 
-      int fd = atoi(argv[2]);
-      companion_entry(fd);
+      errno = 0;
+      char *end = NULL;
+      long parsed_fd = strtol(argv[2], &end, 10);
+      if (errno != 0 || end == argv[2] || *end != '\0' ||
+          parsed_fd < 0 || parsed_fd > INT_MAX) {
+        LOGE("Invalid companion fd argument: %s", argv[2]);
+        return 1;
+      }
 
+      companion_entry((int)parsed_fd);
       return 0;
     }
 
