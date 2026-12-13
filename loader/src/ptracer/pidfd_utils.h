@@ -9,6 +9,15 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <asm/unistd.h>
+
+#if !defined(SYS_pidfd_open) && defined(__NR_pidfd_open)
+  #define SYS_pidfd_open __NR_pidfd_open
+#endif
+#if !defined(SYS_pidfd_send_signal) && defined(__NR_pidfd_send_signal)
+  #define SYS_pidfd_send_signal __NR_pidfd_send_signal
+#endif
+
 #include "proc_stat.h"
 
 /*
