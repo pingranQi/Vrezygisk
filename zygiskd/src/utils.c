@@ -644,6 +644,12 @@ bool umount_root(struct root_impl impl) {
 }
 
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
+  if (pid <= 0 || (mns_state != Clean && mns_state != Mounted)) {
+    errno = EINVAL;
+    LOGE("Invalid mount namespace request: pid=%d state=%d", pid, mns_state);
+    return -1;
+  }
+
   static int clean_namespace_fd = -1;
   static int mounted_namespace_fd = -1;
 
@@ -683,7 +689,15 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     }
 
     if (mns_state == Clean) {
-      unshare(CLONE_NEWNS);
+      /* Never run unmount operations in the target's shared mount namespace. */
+      if (unshare(CLONE_NEWNS) == -1) {
+        LOGE("Failed to unshare mount namespace: %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) == -1)
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+
+        goto finalize_mns_fork;
+      }
 
       if (!umount_root(impl)) {
         LOGE("Failed to umount root");
