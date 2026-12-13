@@ -218,32 +218,43 @@ int unix_listener_from_path(const char *restrict path) {
 }
 
 ssize_t write_fd(int fd, int sendfd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
-  char buf[1] = { 0 };
+  union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } control = { 0 };
+  char byte = 0;
 
   struct iovec iov = {
-    .iov_base = buf,
-    .iov_len = sizeof(buf)
+    .iov_base = &byte,
+    .iov_len = sizeof(byte)
   };
 
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_control = control.buf,
+    .msg_controllen = sizeof(control.buf)
   };
 
   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+  if (cmsg == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+
   cmsg->cmsg_len = CMSG_LEN(sizeof(int));
   cmsg->cmsg_level = SOL_SOCKET;
   cmsg->cmsg_type = SCM_RIGHTS;
+  memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(sendfd));
 
-  memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
+  ssize_t ret;
+  do {
+    ret = sendmsg(fd, &msg, MSG_NOSIGNAL);
+  } while (ret == -1 && errno == EINTR);
 
-  ssize_t ret = sendmsg(fd, &msg, 0);
-  if (ret == -1) {
-    LOGE("sendmsg: %s", strerror(errno));
-
+  if (ret != (ssize_t)sizeof(byte)) {
+    if (ret >= 0) errno = EIO;
+    LOGE("sendmsg fd: %s", strerror(errno));
     return -1;
   }
 
@@ -251,46 +262,71 @@ ssize_t write_fd(int fd, int sendfd) {
 }
 
 int read_fd(int fd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
+  union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } control = { 0 };
+  char byte = 0;
 
-  int cnt = 1;
   struct iovec iov = {
-    .iov_base = &cnt,
-    .iov_len = sizeof(cnt)
+    .iov_base = &byte,
+    .iov_len = sizeof(byte)
   };
 
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_control = control.buf,
+    .msg_controllen = sizeof(control.buf)
   };
 
-  ssize_t ret = recvmsg(fd, &msg, MSG_WAITALL);
-  if (ret == -1) {
-    LOGE("recvmsg: %s", strerror(errno));
+  ssize_t ret;
+  do {
+    ret = recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC);
+  } while (ret == -1 && errno == EINTR);
 
+  if (ret != (ssize_t)sizeof(byte)) {
+    if (ret >= 0) errno = EPROTO;
+    LOGE("recvmsg fd payload: %s", strerror(errno));
     return -1;
   }
 
-  struct cmsghdr *cmsg;
-  int sendfd = -1;
+  int received_fd = -1;
+  bool invalid = (msg.msg_flags & MSG_CTRUNC) != 0;
 
-  for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS || cmsg->cmsg_len < CMSG_LEN(sizeof(int))) continue;
+  for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+       cmsg != NULL;
+       cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len < CMSG_LEN(sizeof(int))) {
+      invalid = true;
+      continue;
+    }
 
-    memcpy(&sendfd, CMSG_DATA(cmsg), sizeof(int));
+    size_t payload_len = cmsg->cmsg_len - CMSG_LEN(0);
+    if (payload_len == 0 || payload_len % sizeof(int) != 0)
+      invalid = true;
 
-    break;
+    size_t count = payload_len / sizeof(int);
+    int *fds = (int *)CMSG_DATA(cmsg);
+    for (size_t i = 0; i < count; i++) {
+      if (received_fd == -1 && !invalid) {
+        received_fd = fds[i];
+      } else {
+        close(fds[i]);
+        invalid = true;
+      }
+    }
   }
 
-  if (sendfd == -1) {
-    LOGE("Failed to receive fd: No valid fd found in ancillary data.");
-
+  if (invalid || received_fd == -1) {
+    if (received_fd != -1) close(received_fd);
+    errno = EPROTO;
+    LOGE("Invalid SCM_RIGHTS message");
     return -1;
   }
 
-  return sendfd;
+  return received_fd;
 }
 
 #define write_func(type)                    \
