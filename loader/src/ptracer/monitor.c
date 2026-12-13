@@ -900,6 +900,29 @@ static void append_text(char *dst, size_t cap, const char *src) {
   dst[used] = '\0';
 }
 
+/* Emit one JSON string value; never interpolate untrusted text into JSON syntax. */
+static void write_json_string(FILE *out, const char *value) {
+  fputc('"', out);
+  if (value != NULL) {
+    for (const unsigned char *p = (const unsigned char *)value; *p != '\0'; ++p) {
+      switch (*p) {
+        case '"': fputs("\\\"", out); break;
+        case '\\': fputs("\\\\", out); break;
+        case '\b': fputs("\\b", out); break;
+        case '\f': fputs("\\f", out); break;
+        case '\n': fputs("\\n", out); break;
+        case '\r': fputs("\\r", out); break;
+        case '\t': fputs("\\t", out); break;
+        default:
+          if (*p < 0x20) fprintf(out, "\\u%04x", (unsigned int)*p);
+          else fputc(*p, out);
+          break;
+      }
+    }
+  }
+  fputc('"', out);
+}
+
 /* Module IDs are received from the daemon and shown on the root-manager card. */
 static void build_module_text(char *dst, size_t cap) {
   dst[0] = '\0';
@@ -993,11 +1016,17 @@ static bool update_status(const char *message) {
     }
 
     fprintf(json, "{\n");
-    fprintf(json, "  \"root\": \"%s\",\n", environment_information64.root_impl ? environment_information64.root_impl : environment_information32.root_impl);
+    fprintf(json, "  \"root\": ");
+    write_json_string(json, environment_information64.root_impl ? environment_information64.root_impl : environment_information32.root_impl);
+    fprintf(json, ",\n");
 
     fprintf(json, "  \"monitor\": {\n");
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",\n", monitor_stop_reason);
+    if (monitor_stop_reason) {
+      fprintf(json, ",\n    \"reason\": ");
+      write_json_string(json, monitor_stop_reason);
+      fprintf(json, ",\n");
+    }
     else fprintf(json, "\n");
 
     if (status64.supported || status32.supported)
@@ -1011,12 +1040,16 @@ static bool update_status(const char *message) {
       if (status64.supported) {
         fprintf(json, "    \"64\": {\n");
         fprintf(json, "      \"state\": %d,\n", status64.daemon_running);
-        if (status64.daemon_error_info) fprintf(json, "      \"reason\": \"%s\",\n", status64.daemon_error_info);
+        if (status64.daemon_error_info) {
+          fprintf(json, "      \"reason\": ");
+          write_json_string(json, status64.daemon_error_info);
+          fprintf(json, ",\n");
+        }
         fprintf(json, "      \"modules\": [");
 
         if (environment_information64.modules) for (uint32_t i = 0; i < environment_information64.modules_len; i++) {
           if (i > 0) fprintf(json, ", ");
-          fprintf(json, "\"%s\"", environment_information64.modules[i]);
+          write_json_string(json, environment_information64.modules[i]);
         }
 
         fprintf(json, "]\n");
@@ -1028,12 +1061,16 @@ static bool update_status(const char *message) {
       if (status32.supported) {
         fprintf(json, "    \"32\": {\n");
         fprintf(json, "      \"state\": %d,\n", status32.daemon_running);
-        if (status32.daemon_error_info) fprintf(json, "      \"reason\": \"%s\",\n", status32.daemon_error_info);
+        if (status32.daemon_error_info) {
+          fprintf(json, "      \"reason\": ");
+          write_json_string(json, status32.daemon_error_info);
+          fprintf(json, ",\n");
+        }
         fprintf(json, "      \"modules\": [");
 
         if (environment_information32.modules) for (uint32_t i = 0; i < environment_information32.modules_len; i++) {
           if (i > 0) fprintf(json, ", ");
-          fprintf(json, "\"%s\"", environment_information32.modules[i]);
+          write_json_string(json, environment_information32.modules[i]);
         }
 
         fprintf(json, "]\n");
