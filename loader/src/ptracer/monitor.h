@@ -7,7 +7,7 @@
 void init_monitor();
 
 bool is_arm64_process(pid_t pid);
-bool trace_zygote(int pid);
+bool trace_zygote(int pid, unsigned long long expected_starttime);
 
 enum rezygiskd_command {
   START = 1,
