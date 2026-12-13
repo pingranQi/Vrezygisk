@@ -1,7 +1,7 @@
 # Treat Wheel feature port
 
 Upstream: https://github.com/PerformanC/Treat-Wheel-Zygisk  
-Imported revision: `34267f63ed5b141e363f0c71b862a428494d5b01` (plus `3088ae139c3bc72d364f6af86d66646bdcf7e20c`)  
+Imported revisions: `34267f63ed5b141e363f0c71b862a428494d5b01`, `3088ae139c3bc72d364f6af86d66646bdcf7e20c`, `f45e7dfbff1264fd41426641cf616fe9c10e5ac3`, and `2db040a5d0983789bb1a2adbb641f57472e1c106`  
 License: AGPL-3.0. The upstream LICENSE and NOTICE are retained in this directory.
 
 ## Integration
@@ -19,12 +19,12 @@ instead of the upstream munmap interception/self-unmap sequence. The plugin is o
 ## Ported runtime features
 
 - GSI environment marker cleanup.
-- Zygote mount-entry buffer leak mitigation.
+- Zygote mount-entry buffer leak mitigation, with companion cache invalidation keyed to the parent Zygote PID so a Zygote restart cannot reuse a stale Bionic `mntent_line` pointer.
 - ReVanced/Morphe mount cleanup based on each module's `tw_config`.
 - Custom font warm-up through Android Typeface JNI.
 - Denylist logic inversion through ReZygisk mount-namespace snapshots.
 - libc atexit registration cleanup before module unload.
-- Linker/Frida trace cleanup using the upstream ELF symbol resolver.
+- Linker/Frida trace cleanup using the upstream ELF symbol resolver, including Android 18 linker-name discovery through `dl_iterate_phdr` and the inlined `ProtectedDataGuard::protect_data` path.
 
 ## Excluded or not implemented upstream
 
@@ -57,8 +57,13 @@ clean full-process test).
 - Built for `arm64-v8a`, Android API 25, using Android NDK
   30.0.16248370 and the ReZygisk API v5 layout.
 - The upstream atexit and linker routines depend on private Bionic/linker
-  symbols. Unsupported Android builds may report feature-specific failures;
+  symbols. Android 18 no longer exports `soinfo::get_realpath()` and inlines
+  Page Data Guard; the imported implementation resolves the linker name from
+  `dl_iterate_phdr`/`link_map` and falls back to `ProtectedDataGuard::protect_data`.
+  Unsupported Android builds may still report feature-specific failures;
   validate these routines on each Android release/device family.
+- The mount-entry cache is scoped to the parent Zygote PID. A Zygote restart
+  forces the companion to request a fresh Bionic buffer address and contents.
 - Custom font loading depends on the platform's private
   `Typeface.nativeWarmUpCache(String)` method.
 - CI compilation/package success is not proof of runtime compatibility on
