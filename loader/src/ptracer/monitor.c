@@ -662,6 +662,7 @@ void sigchld_listener_callback() {
     ssize_t s = read(sigchld_signal_fd, &sigchld_fdsi, sizeof(sigchld_fdsi));
     if (s == -1) {
       if (errno == EAGAIN) break;
+      if (errno == EINTR) continue;
 
       PLOGE("read signalfd");
 
