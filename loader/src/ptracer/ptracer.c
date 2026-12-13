@@ -118,6 +118,13 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   }
 
   void *libc_return_addr = find_module_return_addr(map, "libc.so");
+  if (libc_return_addr == NULL) {
+    LOGE("Failed to find libc return address in target maps");
+    free_maps(local_map);
+    free_maps(map);
+    return false;
+  }
+
   uintptr_t remote_base = 0, injector_entry = 0;
   size_t remote_size = 0;
 
@@ -153,7 +160,8 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
     LOGE("injector entry faulted at %p", (void *)regs.REG_IP);
 
     backup.REG_IP = (long)libc_init_target;
-    set_regs(pid, &backup);
+    if (!set_regs(pid, &backup))
+      LOGE("Failed to restore tracee registers after injector failure");
 
     return false;
   }
@@ -166,12 +174,17 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   return true;
 }
 
+static void detach_tracee(int pid, int signal) {
+  if (ptrace(PTRACE_DETACH, pid, 0, signal) == -1 && errno != ESRCH)
+    PLOGE("PTRACE_DETACH after tracing failure");
+}
+
 #define STOPPED_WITH(sig, event) (WIFSTOPPED(status) && WSTOPSIG(status) == (sig) && (status >> 16) == (event))
 #define WAIT_OR_DIE wait_for_trace(pid, &status, __WALL);
 #define CONT_OR_DIE                           \
   if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) { \
     PLOGE("cont");                            \
-                                              \
+    detach_tracee(pid, SIGCONT);              \
     return false;                             \
   }
 
@@ -205,17 +218,30 @@ bool trace_zygote(int pid) {
     WAIT_OR_DIE;
   }
 
-  kill(pid, SIGCONT);
-  ptrace(PTRACE_SYSCALL, pid, 0, 0);
+  if (kill(pid, SIGCONT) == -1) {
+    PLOGE("SIGCONT before linker wait");
+    detach_tracee(pid, SIGCONT);
+    return false;
+  }
 
-  int dummy;
-  wait_for_ptrace_syscall_stop(pid, &dummy);
+  if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+    PLOGE("PTRACE_SYSCALL before linker wait");
+    detach_tracee(pid, SIGCONT);
+    return false;
+  }
+
+  int dummy = 0;
+  if (!wait_for_ptrace_syscall_stop(pid, &dummy)) {
+    LOGE("Failed to reach initial ptrace syscall stop");
+    if (WIFSTOPPED(dummy)) detach_tracee(pid, SIGCONT);
+    return false;
+  }
 
   uintptr_t libc_init_got_slot = 0, libc_init_resolved = 0;
   if (!wait_linker_ready(pid, &libc_init_resolved, &libc_init_got_slot)) {
     LOGE("Failed to wait for linker ready for injection");
 
-    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+    detach_tracee(pid, SIGCONT);
 
     return false;
   }
@@ -225,15 +251,15 @@ bool trace_zygote(int pid) {
   if (STOPPED_WITH(SIGSTOP, PTRACE_EVENT_STOP)) {
     const char *lib_path = "/data/adb/modules/rezygisk/lib64/libzygisk.so";
     if (!inject_on_main(pid, lib_path, libc_init_resolved, libc_init_got_slot)) {
-      LOGE("failed to inject");
-
+      LOGE("failed to inject; detaching tracee to avoid leaving Zygote stopped");
+      detach_tracee(pid, SIGCONT);
       return false;
     }
 
     LOGD("inject done, continue process");
-    if (kill(pid, SIGCONT)) {
-      PLOGE("kill");
-
+    if (kill(pid, SIGCONT) == -1) {
+      PLOGE("kill after injection");
+      detach_tracee(pid, SIGCONT);
       return false;
     }
 
@@ -253,11 +279,19 @@ bool trace_zygote(int pid) {
              ptrace_message, we need to call PTRACE_SYSCALL to reset the
              ptrace_message to 0, the default/normal state.
         */
-        ptrace(PTRACE_SYSCALL, pid, 0, 0);
+        if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+          PLOGE("PTRACE_SYSCALL before final detach");
+          detach_tracee(pid, SIGCONT);
+          return false;
+        }
 
         WAIT_OR_DIE
+        if (!WIFSTOPPED(status)) {
+          LOGE("Tracee exited before final detach");
+          return false;
+        }
 
-        ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+        detach_tracee(pid, SIGCONT);
       }
     } else {
       char status_str[64];
@@ -265,7 +299,7 @@ bool trace_zygote(int pid) {
 
       LOGE("Expected SIGTRAP (event: EVENT_STOP), found: %s", status_str);
 
-      ptrace(PTRACE_DETACH, pid, 0, 0);
+      detach_tracee(pid, SIGCONT);
 
       return false;
     }
@@ -275,7 +309,7 @@ bool trace_zygote(int pid) {
 
     LOGE("Expected SIGSTOP (event: EVENT_STOP), found: %s", status_str);
 
-    ptrace(PTRACE_DETACH, pid, 0, 0);
+    detach_tracee(pid, SIGCONT);
 
     return false;
   }
