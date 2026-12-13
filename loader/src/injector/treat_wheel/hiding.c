@@ -92,55 +92,85 @@ int do_zygote_mountinfo_leak_hiding(JNIEnv *tw_env) {
   return 1;
 }
 
-int do_revanced_mounts_umount(JNIEnv *tw_env, const char *process_name)(JNIEnv *tw_env, const char *process_name) {
+int do_revanced_mounts_umount(JNIEnv *tw_env, const char *process_name) {
   (void)tw_env;
+  LOGI("RVU: scanning active module tw_config files");
 
-  LOGI("RVU: Revanced mounts umount is enabled, hiding traces.");
-
-  enum daemon_operations op = DAEMON_GET_RVX_MOUNTS;
-  if (write(cfd, &op, sizeof(op)) == -1) {
-    PLOGE("RVU: Write operation");
-
+  DIR *modules = opendir("/data/adb/modules");
+  if (!modules) {
+    PLOGE("RVU: open modules directory");
     return 0;
   }
 
-  LOGD("RVU: Waiting for ReVanced mounts data...");
+  bool enabled = false;
+  struct dirent *entry;
+  while ((entry = readdir(modules)) != NULL) {
+    if (entry->d_name[0] == '.') continue;
+    char path[PATH_MAX];
+    int n = snprintf(path, sizeof(path), "/data/adb/modules/%s/disable", entry->d_name);
+    if (n < 0 || (size_t)n >= sizeof(path) || access(path, F_OK) == 0) continue;
+    n = snprintf(path, sizeof(path), "/data/adb/modules/%s/tw_config", entry->d_name);
+    if (n < 0 || (size_t)n >= sizeof(path)) continue;
 
-  pid_t pid = getpid();
-  if (write_loop(cfd, &pid, sizeof(pid)) == -1) {
-    PLOGE("RVU: Write pid");
-
-    return 0;
+    FILE *fp = fopen(path, "r");
+    if (!fp) continue;
+    char type[32] = {0};
+    bool allow_umount = false;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+      if (str_starts_with(line, "module_type=")) {
+        snprintf(type, sizeof(type), "%s", line + sizeof("module_type=") - 1);
+        type[strcspn(type, "\r\n")] = '\0';
+      } else if (str_starts_with(line, "allow_umount=")) {
+        allow_umount = strncmp(line + sizeof("allow_umount=") - 1, "true", 4) == 0;
+      }
+    }
+    fclose(fp);
+    if (allow_umount && (str_equal(type, "revanced") || str_equal(type, "morphe"))) {
+      enabled = true;
+      break;
+    }
   }
+  closedir(modules);
+  if (!enabled) return 1;
 
-  size_t process_name_len = strlen(process_name);
-  if (write_loop(cfd, &process_name_len, sizeof(process_name_len)) == -1) {
-    PLOGE("RVU: Write process_name_len");
-
-    return 0;
-  }
-
-  if (write_loop(cfd, process_name, process_name_len) == -1) {
-    PLOGE("RVU: Write process_name");
-
-    return 0;
-  }
-
-  uint8_t has_rvx_checked;
-  if (read(cfd, &has_rvx_checked, sizeof(has_rvx_checked)) == -1) {
-    PLOGE("RVU: Read has_rvx_checked");
-
-    return 0;
-  }
-
-  if (has_rvx_checked == 0) {
-    LOGI("RVU: Something went wrong, returning.");
-
+  /* Read mount targets from init's namespace, then detach matching paths in this app namespace. */
+  struct mountsinfo *mounts = parse_mountinfo("/proc/1/mountinfo");
+  if (!mounts) {
+    LOGW("RVU: unable to parse PID 1 mountinfo; skipping");
     return 1;
   }
 
-  LOGI("RVU: Finished hiding revanced mounts traces.");
+  char package[PATH_MAX];
+  snprintf(package, sizeof(package), "%s", process_name ? process_name : "");
+  char *colon = strchr(package, ':');
+  if (colon) *colon = '\0';
 
+  size_t unmounted = 0;
+  for (size_t i = 0; i < mounts->size; i++) {
+    const char *target = mounts->mounts[i].target;
+    static const char prefix[] = "/data/app/";
+    if (!target || strncmp(target, prefix, sizeof(prefix) - 1) != 0) continue;
+
+    const char *app = strchr(target + sizeof(prefix) - 1, '/');
+    if (!app || !app[1]) continue;
+    app++;
+    char target_package[PATH_MAX];
+    snprintf(target_package, sizeof(target_package), "%s", app);
+    char *suffix = strchr(target_package, '-');
+    if (suffix) *suffix = '\0';
+    if (package[0] && strcmp(package, target_package) == 0) continue;
+
+    if (umount2(target, MNT_DETACH) == 0) {
+      unmounted++;
+      LOGD("RVU: detached %s", target);
+    } else if (errno != EINVAL && errno != ENOENT && errno != EBUSY) {
+      PLOGE("RVU: umount2 %s", target);
+    }
+  }
+
+  free_mountsinfo(mounts);
+  LOGI("RVU: detached %zu ReVanced/Morphe app mounts", unmounted);
   return 1;
 }
 
@@ -249,30 +279,10 @@ font_cleanup:
   return 0;
 }
 
-int do_denylist_logic_inversion(JNIEnv *tw_env, uint32_t flags)(JNIEnv *tw_env, uint32_t flags) {
+int do_denylist_logic_inversion(JNIEnv *tw_env, uint32_t flags) {
   (void)tw_env;
-
-  LOGI("DLI: Denylist logic inversion is enabled, inverting logic.");
-
-  if ((flags & PROCESS_IS_MANAGER) == PROCESS_IS_MANAGER) {
-    LOGI("DLI: Process is Root Manager, skipping.");
-
-    return 1;
-  }
-
-  if ((flags & PROCESS_ON_DENYLIST) == PROCESS_ON_DENYLIST) {
-    LOGI("DLI: Process is on denylist, setting mount namespace to Mounted.");
-
-    update_mnt_ns(Mounted);
-  } else {
-    LOGI("DLI: Process is not on denylist, setting mount namespace to Clean.");
-
-    update_mnt_ns(Clean);
-  }
-
-  LOGI("DLI: Finished inverting denylist logic.");
-
-  return 1;
+  if ((flags & PROCESS_IS_MANAGER) != 0) return 1;
+  return update_mnt_ns((flags & PROCESS_ON_DENYLIST) ? Mounted : Clean) ? 1 : 0;
 }
 
 struct AtExitEntry {
