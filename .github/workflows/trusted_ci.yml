@@ -52,6 +52,12 @@ jobs:
             listing=$(unzip -Z1 "$zipfile")
             grep -qx 'bin/arm64-v8a/zygiskd' <<< "$listing"
             grep -qx 'lib/arm64-v8a/libzygisk.so' <<< "$listing"
+            grep -qx 'zygisk/arm64-v8a.so' <<< "$listing"
+            grep -qx 'treat_wheel/state' <<< "$listing"
+            grep -qx 'zygisk/arm64-v8a.so.sha256' <<< "$listing"
+            grep -qx 'treat_wheel/state.sha256' <<< "$listing"
+            unzip -p "$zipfile" customize.sh | grep -Fq "extract \\\"\\$ZIPFILE\\\" 'zygisk/arm64-v8a.so' \\\"\\$MODPATH\\\""
+            unzip -p "$zipfile" customize.sh | grep -Fq "extract \\\"\\$ZIPFILE\\\" 'treat_wheel/state' \\\"\\$MODPATH\\\""
             ! grep -Eq '(^|/)armeabi-v7a/|(^|/)x86_64?/' <<< "$listing"
             if [ "${{ matrix.root_impl }}" = "ksu" ]; then
               grep -qx 'late-load.sh' <<< "$listing"
