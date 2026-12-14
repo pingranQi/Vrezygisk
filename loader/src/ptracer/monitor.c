@@ -761,8 +761,21 @@ void sigchld_listener_callback() {
 
         ptrace_process:
 
-        ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEEXEC);
-        ptrace(PTRACE_CONT, pid, 0, 0);
+        if (ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEEXEC) == -1) {
+          PLOGE("PTRACE_SETOPTIONS %d", pid);
+          (void)ptrace(PTRACE_DETACH, pid, 0, 0);
+          for (size_t i = 0; i < sigchld_process_count; i++) {
+            if (sigchld_process[i] != pid) continue;
+            memmove(&sigchld_process[i], &sigchld_process[i + 1],
+                    (sigchld_process_count - i - 1) * sizeof(*sigchld_process));
+            sigchld_process_count--;
+            break;
+          }
+          continue;
+        }
+        if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
+          PLOGE("PTRACE_CONT %d", pid);
+        }
 
         continue;
       } else {
@@ -841,9 +854,9 @@ void sigchld_listener_callback() {
 
         for (size_t i = 0; i < sigchld_process_count; i++) {
           if (sigchld_process[i] != pid) continue;
-
-          sigchld_process[i] = 0;
-
+          memmove(&sigchld_process[i], &sigchld_process[i + 1],
+                  (sigchld_process_count - i - 1) * sizeof(*sigchld_process));
+          sigchld_process_count--;
           break;
         }
 
