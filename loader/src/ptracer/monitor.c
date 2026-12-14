@@ -1109,16 +1109,15 @@ static bool prepare_environment() {
   return true;
 }
 
-void init_monitor() {
+void init_monitor(int late_load) {
   LOGI("ReZygisk %s", ZKSU_VERSION);
 
   if (!prepare_environment()) exit(1);
 
   if (!claim_init_tracer()) exit(1);
 
-  /* On normal boot this is a no-op. In KernelSU late-load it refreshes the
-   * pre-existing zygote after init tracing is active. */
-  respawn_stale_zygote();
+  /* Only explicit KernelSU LKM late-load may recycle a stale zygote. */
+  if (late_load) respawn_stale_zygote();
 
   if (!monitor_events_init()) exit(1);
 
