@@ -10,7 +10,7 @@ int main(int argc, char **argv) {
   printf("The ReZygisk Tracer %s\n\n", ZKSU_VERSION);
 
   if (argc >= 2 && strcmp(argv[1], "monitor") == 0) {
-    init_monitor();
+    init_monitor(argc >= 3 && strcmp(argv[2], "late-load") == 0);
 
     return 0;
   } else if (argc >= 3 && strcmp(argv[1], "trace") == 0) {
