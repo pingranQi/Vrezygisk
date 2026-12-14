@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <sys/types.h>
 
-void init_monitor();
+void init_monitor(int late_load);
 
 bool is_arm64_process(pid_t pid);
 bool trace_zygote(int pid);
