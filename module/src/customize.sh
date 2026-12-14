@@ -68,6 +68,13 @@ extract "$ZIPFILE" 'module.prop' "$MODPATH"
 extract "$ZIPFILE" 'post-fs-data.sh' "$MODPATH"
 extract "$ZIPFILE" 'service.sh' "$MODPATH"
 extract "$ZIPFILE" 'uninstall.sh' "$MODPATH"
+
+# SKIPUNZIP=1: explicitly install the built-in Treat Wheel payload.
+mkdir -p "$MODPATH/zygisk" "$MODPATH/treat_wheel"
+extract "$ZIPFILE" 'zygisk/arm64-v8a.so' "$MODPATH"
+extract "$ZIPFILE" 'treat_wheel/state' "$MODPATH"
+set_perm "$MODPATH/zygisk/arm64-v8a.so" 0 0 0644
+set_perm "$MODPATH/treat_wheel/state" 0 0 0600
 extract "$ZIPFILE" 'rezygisk.sh' "/data/adb/service.d/"
 
 if [ "$EXPECTED_ROOT" = "ksu" ]; then
