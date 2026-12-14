@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -102,7 +103,12 @@ static bool get_current_attr(char *restrict output, size_t size) {
     return false;
   }
 
-  size_t ret = fread(output, 1, size, current);
+  if (size == 0) {
+    fclose(current);
+    return false;
+  }
+
+  size_t ret = fread(output, 1, size - 1, current);
   if (ferror(current)) {
     LOGE("fread: %s", strerror(errno));
 
@@ -195,6 +201,13 @@ int unix_listener_from_path(const char *restrict path) {
 
     close(socket_fd);
 
+    return -1;
+  }
+
+  if (chmod(path, 0600) == -1) {
+    LOGE("chmod socket %s: %s", path, strerror(errno));
+    close(socket_fd);
+    remove(path);
     return -1;
   }
 
