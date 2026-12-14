@@ -76,5 +76,5 @@ case ",$CPU_ABIS," in
 esac
 
 log -p i -t "rezygisk" "Starting ARM64 ptrace monitor ($*)"
-"$MODDIR/bin/zygisk-ptrace64" monitor &
+"$MODDIR/bin/zygisk-ptrace64" monitor "$@" &
 exit 0
