@@ -411,6 +411,16 @@ void zygiskd_start(char *restrict argv[]) {
       break;
     }
 
+    struct ucred peer_cred;
+    socklen_t peer_cred_len = sizeof(peer_cred);
+    if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED,
+                   &peer_cred, &peer_cred_len) == -1 ||
+        peer_cred_len != sizeof(peer_cred) || peer_cred.uid != 0) {
+      LOGW("Rejecting daemon socket peer (credentials unavailable or uid != 0)");
+      close(client_fd);
+      continue;
+    }
+
     uint8_t action8 = 0;
     ssize_t len = read_uint8_t(client_fd, &action8);
     if (len == -1) {
