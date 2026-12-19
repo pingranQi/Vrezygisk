@@ -578,7 +578,7 @@ static bool detach_init_after_boot_enabled(void) {
   bool enabled = false;
   while (fgets(line, sizeof(line), fp) != NULL) {
     size_t n = strlen(line);
-    while (n > 0 && (line[n - 1] == '\\n' || line[n - 1] == '\\r')) line[--n] = '\\0';
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
     if (strcmp(line, "detach_init_after_boot=1") == 0) {
       enabled = true;
       break;
@@ -598,7 +598,7 @@ static pid_t find_primary_zygote(void) {
     if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
     char *end = NULL;
     long value = strtol(entry->d_name, &end, 10);
-    if (end == entry->d_name || *end != '\\0' || value <= 1 || value > INT_MAX) continue;
+    if (end == entry->d_name || *end != '\0' || value <= 1 || value > INT_MAX) continue;
     pid_t pid = (pid_t)value;
     if (monitor_parent_pid(pid) != 1) continue;
     char program[PATH_MAX];
