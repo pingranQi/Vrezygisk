@@ -1497,6 +1497,7 @@ static void rz_nativeForkSystemServer_post(struct zygisk_context *ctx) {
     LOGV("post forkSystemServer");
 
     rz_run_modules_post(ctx);
+    rezygiskd_system_server_started();
   }
 
   rz_fork_post(ctx);
