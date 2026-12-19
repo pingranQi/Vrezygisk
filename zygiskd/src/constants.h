@@ -7,7 +7,15 @@
 #define PROCESS_NAME_MAX_LEN 256 + 1
 
 #define ZYGOTE_INJECTED 4
+#define ZYGOTE64_INJECTED 4
+#define ZYGOTE32_INJECTED 5
 #define DAEMON_SET_INFO 6
+
+/* Fixed payload forwarded from the injected Zygote to the monitor. */
+struct ZygoteInjectedPayload {
+  uint32_t pid;
+  uint8_t abi; /* 32 or 64 */
+} __attribute__((packed));
 #define DAEMON_SET_ERROR_INFO 8
 
 enum DaemonSocketAction {
