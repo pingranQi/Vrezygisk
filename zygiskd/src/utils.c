@@ -683,7 +683,28 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     }
 
     if (mns_state == Clean) {
-      unshare(CLONE_NEWNS);
+      /*
+       * A private copy alone is not enough: inherited shared mounts can
+       * propagate detach operations back into the source namespace.
+       * Convert the new namespace to recursive-slave before touching mounts.
+       */
+      if (unshare(CLONE_NEWNS) == -1) {
+        LOGE("unshare(CLONE_NEWNS): %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) == -1)
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+
+        goto finalize_mns_fork;
+      }
+
+      if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == -1) {
+        LOGE("mount(MS_REC | MS_SLAVE): %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) == -1)
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+
+        goto finalize_mns_fork;
+      }
 
       if (!umount_root(impl)) {
         LOGE("Failed to umount root");
