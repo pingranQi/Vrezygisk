@@ -2,6 +2,7 @@
 #define DAEMON_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include <unistd.h>
 
@@ -47,7 +48,7 @@ static inline const char *rezygiskd_get_path() {
   return TMP_PATH;
 }
 
-bool rezygiskd_zygote_injected();
+bool rezygiskd_zygote_injected(pid_t pid, uint8_t abi);
 
 uint32_t rezygiskd_get_process_flags(uid_t uid, const char *const process);
 
