@@ -88,6 +88,7 @@ enum ptracer_tracing_state tracing_state = TRACING;
 static bool system_server_started = false;
 static int watched_zygote_pidfd = -1;
 static pid_t watched_zygote_pid = -1;
+static bool zygote_exit_pending = false;
 
 struct rezygiskd_status {
   bool supported;
@@ -659,13 +660,17 @@ static void maybe_detach_init(void) {
 
 /* A pidfd remains readable after exit. Re-seize init and attach a Zygote that raced ahead. */
 static void zygote_pidfd_callback(void) {
-  if (tracing_state == STOPPING) return;
+  if (tracing_state == STOPPING) {
+    zygote_exit_pending = true;
+    return;
+  }
   if (watched_zygote_pidfd < 0) return;
 
   pid_t old_zygote = watched_zygote_pid;
   close(watched_zygote_pidfd);
   watched_zygote_pidfd = -1;
   watched_zygote_pid = -1;
+  zygote_exit_pending = false;
 
   if (tracing_state != STOPPED) {
     LOGW("detach_init_after_boot: Zygote %d exited while monitor state=%d", old_zygote, tracing_state);
@@ -844,6 +849,7 @@ void sigchld_listener_callback() {
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
 
           LOGI("Stopped tracing init");
+          if (zygote_exit_pending) zygote_pidfd_callback();
 
           continue;
         }
