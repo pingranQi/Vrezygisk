@@ -88,6 +88,14 @@ bool rezygiskd_zygote_injected() {
   return true;
 }
 
+void rezygiskd_system_server_started() {
+  int fd = rezygiskd_connect(1);
+  if (fd == -1) return;
+  if (write_uint8_t(fd, (uint8_t)SystemServerStarted) == -1)
+    LOGW("Failed to notify ReZygiskd about system_server start");
+  close(fd);
+}
+
 uint32_t rezygiskd_get_process_flags(uid_t uid, const char *const process) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return 0;
