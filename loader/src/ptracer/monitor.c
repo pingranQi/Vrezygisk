@@ -588,6 +588,33 @@ static bool detach_init_after_boot_enabled(void) {
   return enabled;
 }
 
+/* Late-load and fast-restart path: system_server may predate the new Zygote injection. */
+static bool system_server_process_running(void) {
+  DIR *proc = opendir("/proc");
+  if (proc == NULL) return false;
+  bool found = false;
+  struct dirent *entry;
+  while ((entry = readdir(proc)) != NULL) {
+    if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+    char *end = NULL;
+    long value = strtol(entry->d_name, &end, 10);
+    if (end == entry->d_name || *end != '\0' || value <= 1 || value > INT_MAX) continue;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%ld/cmdline", value);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+    char cmdline[64] = {0};
+    ssize_t n = read(fd, cmdline, sizeof(cmdline) - 1);
+    close(fd);
+    if (n > 0 && strcmp(cmdline, "system_server") == 0) {
+      found = true;
+      break;
+    }
+  }
+  closedir(proc);
+  return found;
+}
+
 /* Return exactly one live direct-init ARM64 Zygote; ambiguity keeps init traced. */
 static pid_t find_primary_zygote(void) {
   DIR *proc = opendir("/proc");
@@ -616,6 +643,10 @@ static pid_t find_primary_zygote(void) {
 
 /* Arm pidfd before detaching PID 1. If pidfd is unavailable, retain ptrace init tracing. */
 static void maybe_detach_init(void) {
+  if (!system_server_started && system_server_process_running()) {
+    system_server_started = true;
+    LOGI("detach_init_after_boot: detected an already-running system_server");
+  }
   if (!detach_init_after_boot_enabled() || !system_server_started ||
       !status64.zygote_injected || tracing_state != TRACING ||
       watched_zygote_pidfd >= 0) return;
@@ -684,10 +715,11 @@ static void zygote_pidfd_callback(void) {
   tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
   monitor_stop_reason = NULL;
   system_server_started = false;
+  status64.zygote_injected = false;
   LOGI("detach_init_after_boot: Zygote %d exited; init tracing resumed", old_zygote);
 
   pid_t current = find_primary_zygote();
-  if (current > 1 && current != old_zygote) {
+  if (current > 1) {
     pid_t child = fork_dont_care();
     if (child == 0) {
       char pid_text[32];
@@ -844,7 +876,13 @@ void sigchld_listener_callback() {
 
           LOGV("Forked %ld", child_pid);
         } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) && tracing_state == STOPPING) {
-          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) PLOGE("failed to detach init");
+          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) {
+            PLOGE("failed to detach init; keeping init tracing active");
+            tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+            monitor_stop_reason = NULL;
+            update_status(NULL);
+            continue;
+          }
 
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
 
