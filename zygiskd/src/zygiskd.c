@@ -448,7 +448,7 @@ void zygiskd_start(char *restrict argv[]) {
           struct ZygoteInjectedPayload payload;
         } __attribute__((packed)) message = {
           .hdr = { .cmd = zygote_abi == 64 ? ZYGOTE64_INJECTED : ZYGOTE32_INJECTED,
-                   .len = sizeof(struct ZygoteInjectedPayload) },
+                   .len = (uint32_t)sizeof(struct ZygoteInjectedPayload) },
           .payload = { .pid = zygote_pid, .abi = zygote_abi }
         };
         unix_datagram_sendto(CONTROLLER_SOCKET, &message,
