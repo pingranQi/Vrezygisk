@@ -10,7 +10,7 @@
 
 ## 当前代码移植进度
 
-- **启动后释放 init 跟踪：已完成首版运行时代码，待 CI 与设备验证。** 已打通 system_server fork 子进程 → zygiskd → monitor 的启动里程碑；monitor 仅在配置显式开启、64 位 Zygote 已注入、system_server 已启动、唯一 ARM64 主 Zygote 可识别且 pidfd 注册成功时释放 PID 1。pidfd 不可用、候选 Zygote 不唯一或注册失败时保持 init 跟踪。Zygote 退出后通过 pidfd 事件重新 seize init，并尝试接管已重启的 Zygote。
+- **启动后释放 init 跟踪：首版运行时代码已通过 KernelSU/APatch CI 构建，设备验证待完成。** 已打通 system_server fork 子进程 → zygiskd → monitor 的启动里程碑；monitor 仅在配置显式开启、64 位 Zygote 已注入、system_server 已启动、唯一 ARM64 主 Zygote 可识别且 pidfd 注册成功时释放 PID 1。pidfd 不可用、候选 Zygote 不唯一或注册失败时保持 init 跟踪。Zygote 退出后通过 pidfd 事件重新 seize init，并尝试接管已重启的 Zygote。
 - 配置文件为持久化路径 `/data/adb/modules/rezygisk/config.prop`；安装时只在文件不存在时创建模板，升级保留用户配置。默认关闭，启用方式：添加独立行 `detach_init_after_boot=1`。
 - monitor 状态文件增加 `system_server_started` 字段。运行时日志标签仍为现有 monitor 日志，关键日志包含 `detach_init_after_boot:`。
 - IPC 扩展保留原有动作编号：`SystemServerStarted=9`（daemon socket），monitor datagram 命令 `SYSTEM_SERVER_STARTED=10`；`tools/check_protocol.py` 校验两端 daemon action 顺序一致。
