@@ -77,14 +77,17 @@ static int rezygiskd_connect(uint8_t retry) {
     ret_type;                                       \
   }
 
-bool rezygiskd_zygote_injected() {
+bool rezygiskd_zygote_injected(pid_t pid, uint8_t abi) {
+  if (pid <= 1 || (abi != 32 && abi != 64)) return false;
+
   int fd = rezygiskd_connect(5);
   if (fd == -1) return false;
 
   safe_write(write_uint8_t(fd, (uint8_t)ZygoteInjected), "ZygoteInjected action", return false);
+  safe_write(write_uint32_t(fd, (uint32_t)pid), "Zygote PID", return false);
+  safe_write(write_uint8_t(fd, abi), "Zygote ABI", return false);
 
   close(fd);
-
   return true;
 }
 
