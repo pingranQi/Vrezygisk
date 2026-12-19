@@ -33,7 +33,8 @@ void entry(void *addr, size_t size, int tango_flag, int clear_ptrace_msg) {
     perform_ptrace_message_clear();
   }
 
-  if (!rezygiskd_zygote_injected()) {
+  const uint8_t zygote_abi = sizeof(void *) == 8 ? 64 : 32;
+  if (!rezygiskd_zygote_injected(getpid(), zygote_abi)) {
     LOGE("ReZygiskd is not running");
 
     return;
