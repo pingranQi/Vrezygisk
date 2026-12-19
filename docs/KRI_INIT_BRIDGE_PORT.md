@@ -101,3 +101,17 @@ Vrezygisk currently builds the ptracer as C18. Phase A should remain C18 and reu
 ## Provenance
 
 KriZygisk is GPL-3.0-derived code. Preserve original copyright and license headers on any ported source. Keep Vrezygisk's own project identity; do not reuse KriZygisk/KRILIKD names, logos, or branding. Record source paths and upstream commit IDs in the eventual implementation commit.
+
+
+## Runtime progress: Zygote identity notification (protocol step)
+
+The first runtime slice now forwards process identity through the existing channels:
+
+- libzygisk.so sends the current process PID and ABI after its injection entry completes.
+- zygiskd reads the fixed-width payload from the existing cp64.sock stream request and forwards it in the existing init_monitor datagram envelope.
+- monitor.c rejects malformed payloads, non-positive PIDs, ABI/command mismatches, non-init children, and executable paths that do not match the declared ABI (/system/bin/app_process64 or /system/bin/app_process32).
+- The old boolean-only notification has therefore become a PID-bearing event. The protocol is intentionally internal to the same module release; old injector binaries that send only the action byte will not produce a valid event.
+
+This is **not** init detach support. The monitor currently validates the PID at event receipt but does not yet retain a pidfd, validate the primary-Zygote argv contract, observe Zygote exit/restart, or implement rearm/recovery. detach_init_after_boot remains unimplemented and must remain disabled. No automatic detach is permitted until those lifecycle and recovery steps are implemented and tested.
+
+Build configuration observed in this repository: NDK r30 LTS (30.0.16248370), Android API level 25 by default, arm64-v8a only in common.mk; loader C sources use C18 and zygiskd uses C99 with -Werror. This protocol slice has not yet been built with the NDK or exercised on a device.
