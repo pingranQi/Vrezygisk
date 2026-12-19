@@ -47,6 +47,27 @@ Do not silently substitute `kill(pid, 0)`, blind PID reuse, or a best-effort `PT
 - If pidfd is unavailable or denied, retain the existing init tracing path. Never substitute `kill(pid, 0)` polling for pidfd identity.
 - Manual STOP/START/EXIT must distinguish user-requested stop from intentional post-boot detachment. A START must cancel the watcher and restore the expected tracing state.
 
+
+
+#### Current Vrezygisk protocol blocker (confirmed from source)
+
+The current success notification cannot safely seed a pidfd watcher:
+
+- `loader/src/injector/entry.c` calls `rezygiskd_zygote_injected()` with no PID argument.
+- `loader/src/common/daemon.c` sends only the `ZygoteInjected` action byte to the daemon.
+- `loader/src/ptracer/monitor.c` receives `ZYGOTE64_INJECTED` / `ZYGOTE32_INJECTED` as a command with no payload and stores only a boolean `zygote_injected`.
+- The ptracer already knows the target PID at the `trace_zygote(pid)` command boundary, but that PID is in a short-lived tracer process; it is not persisted in the monitor's status protocol.
+
+Before a pidfd can be considered the identity of the successfully injected Zygote, the protocol must be extended end-to-end. Minimum design:
+
+1. Add a versioned daemon action carrying the target PID and ABI; do not reinterpret the existing one-byte action.
+2. Have the injector report the PID only after the Zygisk entry point completed successfully and the target is returned to its expected execution state.
+3. Have the monitor validate that PID against `/proc/<pid>/stat` (PPid=1), `/proc/<pid>/exe`, and the exact primary-Zygote argv identity; then open pidfd and retain it.
+4. Revalidate identity after opening pidfd, and store the PID only as diagnostic metadata. All lifecycle decisions must use the pidfd, not a later lookup by PID.
+5. On Zygote exit, do not set the ABI's injected status back to true until a new process has independently completed injection and reported its own identity.
+
+This also means the existing `zygote_injected` boolean is insufficient for restart-safe detach. It must become a per-ABI state tied to a specific live process identity (pidfd + verified metadata), while preserving the existing status JSON contract or versioning it explicitly.
+
 ### Phase B — Init Agent
 
 - Build the resident Agent as a separate shared object for each supported ABI; do not link it into the ptracer executable.
