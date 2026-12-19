@@ -83,6 +83,15 @@ if [ "$EXPECTED_ROOT" = "ksu" ]; then
   ui_print "- Checking SELinux patches"
   check_sepolicy "$TMPDIR/sepolicy.rule" || abort "! Unable to apply SELinux patches."
 fi
+# Preserve user settings across module updates; absent config defaults every option OFF.
+if [ ! -f "$MODPATH/config.prop" ]; then
+  cat > "$MODPATH/config.prop" <<'CONFIG_EOF'
+# ReZygisk runtime options (one key=value per line).
+# detach_init_after_boot=1
+CONFIG_EOF
+  chmod 0644 "$MODPATH/config.prop"
+fi
+
 cp "$MODPATH/module.prop" "$MODPATH/module.prop.bak"
 mv "$TMPDIR/sepolicy.rule" "$MODPATH"
 mkdir -p "$MODPATH/bin" "$MODPATH/lib64"
