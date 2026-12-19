@@ -572,7 +572,7 @@ static pid_t monitor_parent_pid(pid_t pid) {
 
 /* Read the opt-in setting from runtime config. Missing or malformed config is OFF. */
 static bool detach_init_after_boot_enabled(void) {
-  FILE *fp = fopen(TMP_PATH "/config.prop", "r");
+  FILE *fp = fopen("/data/adb/modules/rezygisk/config.prop", "r");
   if (fp == NULL) return false;
   char line[256];
   bool enabled = false;
