@@ -20,7 +20,8 @@ enum DaemonSocketAction {
   GetModuleDir           = 5,
   ZygoteRestart          = 6,
   UpdateMountNamespace   = 7,
-  RemoveModule           = 8
+  RemoveModule           = 8,
+  SystemServerStarted    = 9
 };
 
 enum ProcessFlags: uint32_t {
