@@ -82,6 +82,7 @@ static struct environment_information environment_information64;
 static struct environment_information environment_information32;
 
 enum ptracer_tracing_state tracing_state = TRACING;
+static bool system_server_started = false;
 
 struct rezygiskd_status {
   bool supported;
@@ -283,6 +284,12 @@ void rezygiskd_listener_callback() {
         update_status(NULL);
         monitor_events_stop();
 
+        break;
+      }
+      case SYSTEM_SERVER_STARTED: {
+        system_server_started = true;
+        LOGI("Received system_server started milestone");
+        update_status(NULL);
         break;
       }
       case ZYGOTE64_INJECTED:
@@ -993,8 +1000,8 @@ static bool update_status(const char *message) {
 
     fprintf(json, "  \"monitor\": {\n");
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",\n", monitor_stop_reason);
-    else fprintf(json, "\n");
+    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",", monitor_stop_reason);
+    fprintf(json, ",\n    \"system_server_started\": %s\n", system_server_started ? "true" : "false");
 
     if (status64.supported || status32.supported)
       fprintf(json, "  },\n");
