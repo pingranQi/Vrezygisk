@@ -15,6 +15,9 @@
 | P0 | 启动后释放 init 跟踪（Release init after boot） | `detach_init_after_boot=1` | 在 Zygote 已注入且 system_server 已启动后停止跟踪 PID 1；通过 pidfd 监视被注入 Zygote，退出时重新建立 init 跟踪，确保重启后的 Zygote 仍可注入 | pidfd 不可用时保持原有 init 跟踪；不得仅凭固定延时 detach；确认 Zygote/system_server 状态后才释放 |
 | P1 | Init 桥接（resident init bridge） | `init_agent=1`，下一次启动生效 | 单独构建驻留在 init 的小型桥接库；由 init 在目标 exec 时通过 abstract UNIX socket 通知 monitor，monitor 只跟踪目标子进程 | 默认关闭；SO_PASSCRED 校验发送者确为 init 子进程；注入失败/无事件时卸载桥接并回退到现有 ptrace init 跟踪；不能与互斥的 exec gate 同时启用 |
 | P1 | spoof.prop 属性列表 | `spoof_props=1`（默认开启；显式设为 `0` 可关闭），boot-completed 后单次执行 | 安装时创建模板但保留用户已有文件；按严格的 key=value 解析列表，调用 root manager 提供的属性写入能力；记录每项成功/跳过/失败结果 | 默认开启但必须保留显式关闭开关；Safe mode 与 boot-completed 前零写入；禁止 eval/拼接 shell 命令；不自动创建缺失的厂商 warranty/lock-state 属性；不覆盖既有 OnePlus 固定策略 |
+| P1 | 按应用控制模块加载 | `all / include / exclude`，默认 `all` | 在 specialize 决策点按稳定的应用身份过滤模块；配置解析后生成不可变快照，热路径只读快照 | 默认 `all` 保持兼容；按 userId + appId 处理多用户；明确 isolated process、共享 UID、工作资料/应用克隆策略；未知身份 fail-open，不得误屏蔽全部模块 |
+| P1 | 模块崩溃保护 | 默认启用监测、自动隔离需有明确策略 | 收集 Zygote/system_server 崩溃证据，结合 tombstone、时间窗口及模块加载记录归因；按模块 Build ID 建立隔离记录 | 仅在证据充分时自动隔离；误归因不得永久禁用模块；按 boot ID 限定隔离范围，提供手动恢复与审计日志；监测组件异常时 fail-open |
+| P1 | 启动失败保护 / Safe Mode | 默认启用启动阶段记录；自动进入 Safe Mode 需达到连续失败阈值 | 持久化 boot attempt、boot ID、boot-completed 状态和失败计数；连续启动未完成时下一次启动临时禁用注入，保留管理器可恢复通道 | 不能因单次启动慢或用户主动重启触发；状态更新原子化并设过期/恢复条件；Safe Mode 不得永久锁死，成功启动后自动清除临时禁用状态 |
 
 ### 三项功能的边界
 
@@ -29,9 +32,6 @@
 | 优先级 | 功能 | 可移植性 | ReZygisk 侧主要工作 | 风险/依赖 |
 |---|---|---|---|---|
 | P0 | 模块加载结果与失败原因 | 高 | 在现有模块枚举/加载路径增加结构化结果；聚合到 state 文件及模块卡片 | 先统一 daemon 与 injector 的状态协议；避免每次 app 启动产生大量 I/O |
-| P1 | 按应用控制模块加载（all / include / exclude） | 中高 | 在 specialize/fork 决策点按 UID/package 过滤模块；配置热更新并缓存 | UID 多用户映射、isolated process、共享 UID、应用克隆；需要确认 Zygisk API 生命周期 |
-| P1 | 模块崩溃保护 | 中 | 监视 tombstone，按 ELF Build ID 归因 Zygote/system_server 崩溃，并按 boot ID 暂停责任模块 | 崩溃归因误判可能禁用正常模块；必须 fail-open，并有手动恢复入口 |
-| P1 | 启动失败保护 / safe mode | 中 | 记录 boot attempt 与 boot-completed；连续启动未完成时临时禁用注入 | 状态持久化与 boot-completed 时序；必须确保不会造成永久禁用 |
 | P2 | 模块完整性校验与新模块 trial run | 中 | 对每 ABI 模块库计算 SHA-256；新模块先进入待确认状态 | 更新器/模块管理器可能合法替换文件；哈希基线更新流程需明确 |
 | P2 | 诊断报告与 Action 自检 | 高 | 汇总 state、logcat、dmesg、启动阶段及模块结果，按需导出 | 避免报告包含应用隐私、挂载敏感路径或完整排除名单 |
 | P3 | WebUI | 中低 | 若确有需求，再增加独立静态 UI 和只读状态接口 | 当前项目明确移除了 WebUI；会增加包体、维护面和 root-manager API 兼容成本 |
@@ -44,8 +44,9 @@
 3. **Init 桥接**：最后实施。该项需要新的 native 库、init 远程注入、PLT/GOT hook、abstract socket 协议、SELinux 规则及完整失败回退，风险显著高于前两项。
 4. **模块加载结果**：先做协议和状态面，侵入小，能为后续功能提供观测基础。
 5. **配置 watcher、按应用作用域**：建立可靠配置快照后再接入 specialize/fork 决策点，保持默认行为与当前版本一致。
-6. **诊断与崩溃保护、启动保护、完整性/trial run**：逐项评审状态机和误判恢复路径后再实现。
-7. **WebUI**：暂不纳入首轮移植。
+6. **崩溃保护、启动失败保护 / Safe Mode**：先实现只读证据采集和 boot 状态机，再启用有阈值、有期限、可人工恢复的自动隔离。
+7. **诊断与完整性/trial run**：逐项评审隐私边界、状态机和恢复路径后再实现。
+8. **WebUI**：暂不纳入首轮移植。
 
 ## 不应直接照搬的部分
 
@@ -59,6 +60,9 @@
 - 保持 ReZygisk 当前 ARM64-only 和 KernelSU / APatch-Magisk flavor，不因参考项目的多 ABI 支持而扩大构建矩阵。
 - 先核对现有 C daemon、injector、monitor 的职责边界，再决定功能落点；不将 KriZygisk 的 Rust/C++ 子系统整体搬入。
 - 新增状态文件必须原子写入，解析失败保留 last-known-good；热路径避免锁竞争、堆分配和同步文件 I/O。
+- 按应用作用域默认 `all`；include/exclude 规则必须在 specialize 前完成解析并以只读快照供热路径使用，不在热路径读取文件或解析字符串。
+- 崩溃保护只依据可关联的 tombstone/Build ID/模块加载记录进行归因；自动隔离必须有 boot ID、期限与人工恢复路径，禁止永久封禁。
+- Safe Mode 必须采用连续失败阈值与 boot-completed 判定，单次启动超时不得触发；进入后仍保留 root manager 的禁用/恢复能力。
 - Init bridge 与 init detach 默认关闭；spoof.prop 默认开启，但 Safe mode 和 boot-completed 前必须严格禁止写入，用户可显式关闭。
 - 移植前逐项核对 KriZygisk 对应源文件的许可证头、原作者版权和依赖许可证。KriZygisk 声明 GPL-3.0；ReZygisk 声明 AGPL-3.0。不要整段复制代码或删除版权声明，先完成许可证兼容审查。
 
