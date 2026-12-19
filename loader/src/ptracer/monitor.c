@@ -11,6 +11,7 @@
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -28,6 +29,8 @@
 #define STOPPED_WITH(sig, event) (WIFSTOPPED(sigchld_status) && (sigchld_status >> 8 == ((sig) | ((event) << 8))))
 
 static bool update_status(const char *message);
+static void maybe_detach_init(void);
+static void zygote_pidfd_callback(void);
 
 /*
  * Write status files through a sibling temporary file. A direct fopen("w")
@@ -83,6 +86,8 @@ static struct environment_information environment_information32;
 
 enum ptracer_tracing_state tracing_state = TRACING;
 static bool system_server_started = false;
+static int watched_zygote_pidfd = -1;
+static pid_t watched_zygote_pid = -1;
 
 struct rezygiskd_status {
   bool supported;
@@ -290,6 +295,7 @@ void rezygiskd_listener_callback() {
         system_server_started = true;
         LOGI("Received system_server started milestone");
         update_status(NULL);
+        maybe_detach_init();
         break;
       }
       case ZYGOTE64_INJECTED:
@@ -300,6 +306,7 @@ void rezygiskd_listener_callback() {
         status->zygote_injected = true;
 
         update_status(NULL);
+        if (msg->cmd == ZYGOTE64_INJECTED) maybe_detach_init();
 
         break;
       }
@@ -560,6 +567,134 @@ static pid_t monitor_parent_pid(pid_t pid) {
   int parent = 0;
   if (sscanf(right_paren + 1, " %c %d", &state, &parent) != 2) return 0;
   return (pid_t)parent;
+}
+
+/* Read the opt-in setting from runtime config. Missing or malformed config is OFF. */
+static bool detach_init_after_boot_enabled(void) {
+  FILE *fp = fopen(TMP_PATH "/config.prop", "r");
+  if (fp == NULL) return false;
+  char line[256];
+  bool enabled = false;
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\\n' || line[n - 1] == '\\r')) line[--n] = '\\0';
+    if (strcmp(line, "detach_init_after_boot=1") == 0) {
+      enabled = true;
+      break;
+    }
+  }
+  fclose(fp);
+  return enabled;
+}
+
+/* Return exactly one live direct-init ARM64 Zygote; ambiguity keeps init traced. */
+static pid_t find_primary_zygote(void) {
+  DIR *proc = opendir("/proc");
+  if (proc == NULL) return 0;
+  pid_t found = 0;
+  struct dirent *entry;
+  while ((entry = readdir(proc)) != NULL) {
+    if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+    char *end = NULL;
+    long value = strtol(entry->d_name, &end, 10);
+    if (end == entry->d_name || *end != '\\0' || value <= 1 || value > INT_MAX) continue;
+    pid_t pid = (pid_t)value;
+    if (monitor_parent_pid(pid) != 1) continue;
+    char program[PATH_MAX];
+    if (get_program(pid, program, sizeof(program)) != 0 ||
+        !zygote_program_is_primary(program) || !is_arm64_process(pid)) continue;
+    if (found != 0) {
+      found = -1;
+      break;
+    }
+    found = pid;
+  }
+  closedir(proc);
+  return found;
+}
+
+/* Arm pidfd before detaching PID 1. If pidfd is unavailable, retain ptrace init tracing. */
+static void maybe_detach_init(void) {
+  if (!detach_init_after_boot_enabled() || !system_server_started ||
+      !status64.zygote_injected || tracing_state != TRACING ||
+      watched_zygote_pidfd >= 0) return;
+
+  pid_t zygote = find_primary_zygote();
+  if (zygote <= 1) {
+    LOGI("detach_init_after_boot: no unique primary Zygote; keeping init traced");
+    return;
+  }
+
+#ifdef __NR_pidfd_open
+  int pidfd = (int)syscall(__NR_pidfd_open, zygote, 0);
+#else
+  int pidfd = -1;
+  errno = ENOSYS;
+#endif
+  if (pidfd < 0) {
+    LOGW("detach_init_after_boot: pidfd_open unavailable (errno=%d); keeping init traced", errno);
+    return;
+  }
+  if (!monitor_events_register_event(zygote_pidfd_callback, pidfd, EPOLLIN | EPOLLET)) {
+    PLOGE("detach_init_after_boot: cannot register Zygote pidfd; keeping init traced");
+    close(pidfd);
+    return;
+  }
+
+  watched_zygote_pidfd = pidfd;
+  watched_zygote_pid = zygote;
+  LOGI("detach_init_after_boot: releasing init; pidfd watches Zygote %d", zygote);
+  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
+  monitor_stop_reason = "detached after boot";
+  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
+    PLOGE("detach_init_after_boot: cannot interrupt init; cancelling detach");
+    close(watched_zygote_pidfd);
+    watched_zygote_pidfd = -1;
+    watched_zygote_pid = -1;
+    tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+    monitor_stop_reason = NULL;
+  }
+  update_status(NULL);
+}
+
+/* A pidfd remains readable after exit. Re-seize init and attach a Zygote that raced ahead. */
+static void zygote_pidfd_callback(void) {
+  if (tracing_state == STOPPING) return;
+  if (watched_zygote_pidfd < 0) return;
+
+  pid_t old_zygote = watched_zygote_pid;
+  close(watched_zygote_pidfd);
+  watched_zygote_pidfd = -1;
+  watched_zygote_pid = -1;
+
+  if (tracing_state != STOPPED) {
+    LOGW("detach_init_after_boot: Zygote %d exited while monitor state=%d", old_zygote, tracing_state);
+    return;
+  }
+  if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
+    PLOGE("detach_init_after_boot: failed to re-seize init after Zygote exit");
+    update_status(NULL);
+    return;
+  }
+  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+  monitor_stop_reason = NULL;
+  system_server_started = false;
+  LOGI("detach_init_after_boot: Zygote %d exited; init tracing resumed", old_zygote);
+
+  pid_t current = find_primary_zygote();
+  if (current > 1 && current != old_zygote) {
+    pid_t child = fork_dont_care();
+    if (child == 0) {
+      char pid_text[32];
+      snprintf(pid_text, sizeof(pid_text), "%d", current);
+      execl("./bin/zygisk-ptrace64", "zygisk-ptrace64", "trace", pid_text, "--restart", NULL);
+      PLOGE("detach_init_after_boot: exec tracer for restarted Zygote %d", current);
+      _exit(1);
+    }
+    if (child < 0) PLOGE("detach_init_after_boot: fork tracer for Zygote %d", current);
+    else LOGI("detach_init_after_boot: attached restarted Zygote %d", current);
+  }
+  update_status(NULL);
 }
 
 /*
@@ -1000,7 +1135,7 @@ static bool update_status(const char *message) {
 
     fprintf(json, "  \"monitor\": {\n");
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",", monitor_stop_reason);
+    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\"", monitor_stop_reason);
     fprintf(json, ",\n    \"system_server_started\": %s\n", system_server_started ? "true" : "false");
 
     if (status64.supported || status32.supported)
@@ -1150,6 +1285,9 @@ void init_monitor() {
              either manually call the stops or save to a structure. */
   rezygiskd_listener_stop();
   sigchld_listener_stop();
+  if (watched_zygote_pidfd >= 0) close(watched_zygote_pidfd);
+  watched_zygote_pidfd = -1;
+  watched_zygote_pid = -1;
 
   if (status64.daemon_info) free(status64.daemon_info);
   if (status64.daemon_error_info) free(status64.daemon_error_info);
