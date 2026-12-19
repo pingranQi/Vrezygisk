@@ -14,7 +14,8 @@ enum rezygiskd_actions {
   GetModuleDir,
   ZygoteRestart,
   UpdateMountNamespace,
-  RemoveModule
+  RemoveModule,
+  SystemServerStarted
 };
 
 struct zygisk_modules {
@@ -48,6 +49,9 @@ static inline const char *rezygiskd_get_path() {
 }
 
 bool rezygiskd_zygote_injected();
+
+/* Notify the monitor from the system_server fork child. */
+void rezygiskd_system_server_started();
 
 uint32_t rezygiskd_get_process_flags(uid_t uid, const char *const process);
 
