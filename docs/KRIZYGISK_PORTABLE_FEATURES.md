@@ -8,7 +8,22 @@
 - KriZygisk：在同一 Zygisk 实现中支持 Magisk Zygisk API 与 Zygisk Next API，并提供按应用模块作用域、模块加载状态、崩溃保护、启动保护和诊断界面等能力。
 - 本分支从 ReZygisk 的 `main` 创建；不改变 `main`。
 
-## 候选功能与移植判断
+## 本轮指定移植目标
+
+| 优先级 | 功能 | 上游配置/触发 | ReZygisk 移植要点 | 回退/安全要求 |
+|---|---|---|---|---|
+| P0 | 启动后释放 init 跟踪（Release init after boot） | `detach_init_after_boot=1` | 在 Zygote 已注入且 system_server 已启动后停止跟踪 PID 1；通过 pidfd 监视被注入 Zygote，退出时重新建立 init 跟踪，确保重启后的 Zygote 仍可注入 | pidfd 不可用时保持原有 init 跟踪；不得仅凭固定延时 detach；确认 Zygote/system_server 状态后才释放 |
+| P1 | Init 桥接（resident init bridge） | `init_agent=1`，下一次启动生效 | 单独构建驻留在 init 的小型桥接库；由 init 在目标 exec 时通过 abstract UNIX socket 通知 monitor，monitor 只跟踪目标子进程 | 默认关闭；SO_PASSCRED 校验发送者确为 init 子进程；注入失败/无事件时卸载桥接并回退到现有 ptrace init 跟踪；不能与互斥的 exec gate 同时启用 |
+| P1 | spoof.prop 属性列表 | `spoof_props=1`，boot-completed 后单次执行 | 安装时创建模板但保留用户已有文件；按严格的 key=value 解析列表，调用 root manager 提供的属性写入能力；记录每项成功/跳过/失败结果 | 默认关闭；Safe mode 与 boot-completed 前零写入；禁止 eval/拼接 shell 命令；不自动创建缺失的厂商 warranty/lock-state 属性；不覆盖既有 OnePlus 固定策略 |
+
+### 三项功能的边界
+
+- “启动后释放 init”与“Init 桥接”是两种不同的 init 跟踪优化路径，不应混成一个开关。前者仍由 monitor 在 Zygote 退出时重新跟踪 init；后者让 init 主动报告目标 exec，并在桥接失效时回退到 ptrace。
+- 首轮不移植 KriZygisk 的完整 init 注入实现。先核对 ReZygisk 现有 ptrace 状态机、远程 ELF/linker 解析、init SELinux domain 和 socket 权限，再拆分实现。
+- spoof.prop 只实现显式 opt-in 的属性列表处理。属性名和值都必须做长度、字符集和重复项校验；属性写入失败不得阻塞 boot-completed 阶段。
+- 三项功能均须有独立配置键、运行状态、日志和关闭/回退路径；默认行为保持与当前 ReZygisk 一致。
+
+## 其他候选功能与移植判断
 
 | 优先级 | 功能 | 可移植性 | ReZygisk 侧主要工作 | 风险/依赖 |
 |---|---|---|---|---|
@@ -23,12 +38,13 @@
 
 ## 建议移植顺序
 
-1. **模块加载结果**：先做协议和状态面，侵入小，能为后续功能提供观测基础。
-2. **配置 watcher**：若按应用作用域落地，先建立可靠的配置快照与热更新机制。
-3. **按应用作用域**：在明确的 specialize/fork 决策点实现，保持默认行为与当前版本一致。
-4. **诊断与崩溃保护**：先做只读诊断，再做自动禁用；崩溃保护必须有按 boot ID 的状态隔离与恢复机制。
-5. **启动保护、完整性/trial run**：单独评审状态机和误判恢复路径后再实现。
-6. **WebUI**：暂不纳入首轮移植。
+1. **启动后释放 init 跟踪**：复用现有 ptrace 路径，先完成 Zygote/system_server 就绪判定、pidfd 监视和重新跟踪状态机。
+2. **spoof.prop**：独立脚本与 host tests，默认关闭；确认 KernelSU、APatch、Magisk 三种属性写入接口差异。
+3. **Init 桥接**：最后实施。该项需要新的 native 库、init 远程注入、PLT/GOT hook、abstract socket 协议、SELinux 规则及完整失败回退，风险显著高于前两项。
+4. **模块加载结果**：先做协议和状态面，侵入小，能为后续功能提供观测基础。
+5. **配置 watcher、按应用作用域**：建立可靠配置快照后再接入 specialize/fork 决策点，保持默认行为与当前版本一致。
+6. **诊断与崩溃保护、启动保护、完整性/trial run**：逐项评审状态机和误判恢复路径后再实现。
+7. **WebUI**：暂不纳入首轮移植。
 
 ## 不应直接照搬的部分
 
@@ -47,7 +63,7 @@
 
 ## 验收门槛
 
-- host tests 覆盖状态机、UID 映射、配置原子更新、崩溃归因与恢复。
+- host tests 覆盖状态机、pidfd 不可用回退、Zygote 重启重新跟踪、init bridge 认证/失败回退、spoof.prop 解析和属性写入门禁。
 - 两种构建 flavor 均通过完整构建及 ZIP 内容检查。
 - 至少验证 Android API 25+ 的实际启动、Zygote 重启、system_server 崩溃恢复路径；危险路径需具备模块禁用和 bootloop 自救步骤。
 - 对每个新增功能记录：默认值、配置键、状态输出、日志标签、失败回退和禁用方式。
@@ -57,3 +73,4 @@
 - KriZygisk README：功能概览、安装/构建矩阵、WebUI 与模块作用域。
 - KriZygisk UPSTREAM.md：功能来源、崩溃保护、模块结果、诊断、内核专用能力与许可证/来源说明。
 - KriZygisk CHANGELOG.md：版本演进和近期功能变化。
+- KriZygisk v4.3 release notes：`detach_init_after_boot`、`init_agent` 与 `spoof_props` 的开关语义及回退要求。
