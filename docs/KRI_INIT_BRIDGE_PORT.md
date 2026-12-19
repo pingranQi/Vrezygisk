@@ -31,8 +31,21 @@ Do not conflate the two. The Init Agent is not the pidfd-based release mechanism
 - Detect `system_server` independently. Do not infer its startup from a Zygote-injected notification.
 - Open pidfd for the exact Zygote and keep init traced unless pidfd creation succeeds.
 - Request `PTRACE_INTERRUPT` for PID 1 and detach only after the corresponding `PTRACE_EVENT_STOP`.
-- On pidfd readability, clear the injected milestone, re-seize PID 1, and recover any Zygote that raced ahead of the re-seize.
+- On pidfd readability, clear the injected milestone and re-seize PID 1.
+
+#### Mandatory recovery prerequisite (not implemented yet)
+
+The current Vrezygisk injector is synchronized to the Zygote's `__libc_init` GOT call. It is launched after the monitor observes a fork/exec transition from init. It does not currently expose a verified live-attach/rearm operation for a Zygote that has already passed `__libc_init`.
+
+Consequently, re-seizing PID 1 after a pidfd event is not, by itself, sufficient: the replacement Zygote may have been forked and passed the injection point during the interval in which PID 1 was detached. The port MUST NOT enable automatic detach until one of the following is implemented and tested:
+
+1. A live-Zygote rearm path that can safely inject an already-running Zygote without assuming `__libc_init` will run again; or
+2. An explicit, bounded recovery policy that identifies and restarts only the exact init-owned primary Zygote after PID 1 has been successfully re-seized, then verifies that the newly forked instance is injected.
+
+Do not silently substitute `kill(pid, 0)`, blind PID reuse, or a best-effort `PTRACE_SEIZE` for this prerequisite. If recovery cannot be guaranteed, leave PID 1 traced and do not advertise `detach_init_after_boot` as supported.
+
 - If pidfd is unavailable or denied, retain the existing init tracing path. Never substitute `kill(pid, 0)` polling for pidfd identity.
+- Manual STOP/START/EXIT must distinguish user-requested stop from intentional post-boot detachment. A START must cancel the watcher and restore the expected tracing state.
 
 ### Phase B — Init Agent
 
@@ -54,7 +67,7 @@ Do not conflate the two. The Init Agent is not the pidfd-based release mechanism
 ## Safety invariants
 
 - Default configuration must preserve today's behavior.
-- Never detach PID 1 unless a live pidfd is held for the unique injected Zygote.
+- Never detach PID 1 unless a live pidfd is held for the unique injected Zygote AND a tested Zygote-restart recovery path is available.
 - Never detach PID 1 while a configured native-service target still requires exec interception.
 - Never use a PID number as a durable process identity after its pidfd has signaled.
 - A failed re-seize or failed Agent startup must be visible in logs and status; it must not silently report the monitor as healthy.
