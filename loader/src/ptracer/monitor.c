@@ -28,6 +28,7 @@
 #define STOPPED_WITH(sig, event) (WIFSTOPPED(sigchld_status) && (sigchld_status >> 8 == ((sig) | ((event) << 8))))
 
 static bool update_status(const char *message);
+static pid_t monitor_parent_pid(pid_t pid);
 
 /*
  * Write status files through a sibling temporary file. A direct fopen("w")
@@ -189,6 +190,11 @@ struct rzd_info_payload {
   char data[0];
 } __attribute__((packed));
 
+struct zygote_injected_payload {
+  uint32_t pid;
+  uint8_t abi;
+} __attribute__((packed));
+
 void rezygiskd_listener_callback() {
   while (1) {
     ssize_t dlen = recv(monitor_sock_fd, NULL, 0, MSG_PEEK | MSG_TRUNC);
@@ -287,13 +293,34 @@ void rezygiskd_listener_callback() {
       }
       case ZYGOTE64_INJECTED:
       case ZYGOTE32_INJECTED: {
-        LOGI("Received Zygote%s injected command", msg->cmd == ZYGOTE64_INJECTED ? "64" : "32");
+        const uint8_t expected_abi = msg->cmd == ZYGOTE64_INJECTED ? 64 : 32;
+        if (msg->len != sizeof(struct zygote_injected_payload) ||
+            (size_t)nread != sizeof(struct rzd_msg_header) + sizeof(struct zygote_injected_payload)) {
+          LOGE("Rejecting malformed Zygote injected message: len=%u datagram=%zd", msg->len, nread);
+          break;
+        }
 
-        struct rezygiskd_status *status = msg->cmd == ZYGOTE64_INJECTED ? &status64 : &status32;
+        struct zygote_injected_payload payload;
+        memcpy(&payload, msg->data, sizeof(payload));
+        if (payload.pid <= 1 || payload.abi != expected_abi ||
+            monitor_parent_pid((pid_t)payload.pid) != 1) {
+          LOGW("Rejecting unverified Zygote identity pid=%u abi=%u", payload.pid, payload.abi);
+          break;
+        }
+
+        char program[PATH_MAX];
+        const char *expected_program = expected_abi == 64
+            ? "/system/bin/app_process64" : "/system/bin/app_process32";
+        if (get_program((pid_t)payload.pid, program, sizeof(program)) == -1 ||
+            strcmp(program, expected_program) != 0) {
+          LOGW("Rejecting Zygote PID %u: executable does not match ABI %u", payload.pid, expected_abi);
+          break;
+        }
+
+        LOGI("Verified Zygote%s injection pid=%u", expected_abi == 64 ? "64" : "32", payload.pid);
+        struct rezygiskd_status *status = expected_abi == 64 ? &status64 : &status32;
         status->zygote_injected = true;
-
         update_status(NULL);
-
         break;
       }
       case DAEMON64_SET_INFO:
