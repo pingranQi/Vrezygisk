@@ -431,12 +431,28 @@ void zygiskd_start(char *restrict argv[]) {
 
     switch (action) {
       case ZygoteInjected: {
-        struct rzd_msg_header hdr = {
-          .cmd = ZYGOTE_INJECTED,
-          .len = 0
-        };
-        unix_datagram_sendto(CONTROLLER_SOCKET, &hdr, sizeof(hdr));
+        uint32_t zygote_pid = 0;
+        uint8_t zygote_abi = 0;
+        ssize_t ret = read_uint32_t(client_fd, &zygote_pid);
+        ASSURE_SIZE_READ("ZygoteInjected", "pid", ret, sizeof(zygote_pid), break);
+        ret = read_uint8_t(client_fd, &zygote_abi);
+        ASSURE_SIZE_READ("ZygoteInjected", "abi", ret, sizeof(zygote_abi), break);
 
+        if (zygote_pid <= 1 || (zygote_abi != 32 && zygote_abi != 64)) {
+          LOGE("Rejecting invalid Zygote identity pid=%u abi=%u", zygote_pid, zygote_abi);
+          break;
+        }
+
+        struct {
+          struct rzd_msg_header hdr;
+          struct ZygoteInjectedPayload payload;
+        } __attribute__((packed)) message = {
+          .hdr = { .cmd = zygote_abi == 64 ? ZYGOTE64_INJECTED : ZYGOTE32_INJECTED,
+                   .len = sizeof(struct ZygoteInjectedPayload) },
+          .payload = { .pid = zygote_pid, .abi = zygote_abi }
+        };
+        unix_datagram_sendto(CONTROLLER_SOCKET, &message,
+                             sizeof(message));
         break;
       }
       case ZygoteRestart: {
