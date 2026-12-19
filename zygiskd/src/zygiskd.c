@@ -439,6 +439,14 @@ void zygiskd_start(char *restrict argv[]) {
 
         break;
       }
+      case SystemServerStarted: {
+        struct rzd_msg_header hdr = {
+          .cmd = SYSTEM_SERVER_STARTED,
+          .len = 0
+        };
+        unix_datagram_sendto(CONTROLLER_SOCKET, &hdr, sizeof(hdr));
+        break;
+      }
       case ZygoteRestart: {
         for (size_t i = 0; i < context.len; i++) {
           if (context.modules[i].companion <= -1) continue;
