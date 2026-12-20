@@ -305,18 +305,32 @@ int rezygiskd_connect_companion(size_t index) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return -1;
 
-  safe_write(write_uint8_t(fd, (uint8_t)RequestCompanionSocket), "RequestCompanionSocket action", return -1);
-  safe_write(write_size_t(fd, index), "companion index", return -1);
-
-  uint8_t res = 0;
-  safe_read(read_uint8_t(fd, &res), "companion socket result", return -1);
-
-  if (res == 1) return fd;
-  else {
+  ssize_t ret = write_uint8_t(fd, (uint8_t)RequestCompanionSocket);
+  if (ret != (ssize_t)sizeof(uint8_t)) {
+    LOGE("Failed to write RequestCompanionSocket action: %zd", ret);
     close(fd);
-
     return -1;
   }
+
+  ret = write_size_t(fd, index);
+  if (ret != (ssize_t)sizeof(index)) {
+    LOGE("Failed to write companion index: %zd", ret);
+    close(fd);
+    return -1;
+  }
+
+  uint8_t res = 0;
+  ret = read_uint8_t(fd, &res);
+  if (ret != (ssize_t)sizeof(res)) {
+    LOGE("Failed to read companion socket result: %zd", ret);
+    close(fd);
+    return -1;
+  }
+
+  if (res == 1) return fd;
+
+  close(fd);
+  return -1;
 }
 
 int rezygiskd_get_module_dir(size_t index) {
