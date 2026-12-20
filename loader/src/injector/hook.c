@@ -1370,18 +1370,48 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
 static void rz_app_specialize_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, APP_SPECIALIZE);
 
-  /* Prefer the app data directory basename; nice_name fallback drops :process. */
+  /* Resolve package from a UID-owned app data directory when possible. */
   ctx->app_package[0] = '\0';
+  uid_t uid = *ctx->args.app->uid;
+  bool isolated_service = IS_ISOLATED_SERVICE(uid);
+  bool app_data_valid = false;
+
   if (ctx->args.app->app_data_dir && *ctx->args.app->app_data_dir) {
-    const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
+    const char *data_dir = (*ctx->env)->GetStringUTFChars(
+        ctx->env, *ctx->args.app->app_data_dir, NULL);
     if (data_dir) {
-      const char *base = strrchr(data_dir, '/');
-      base = base ? base + 1 : data_dir;
-      if (strlen(base) < sizeof(ctx->app_package))
-        snprintf(ctx->app_package, sizeof(ctx->app_package), "%s", base);
-      (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
+      struct stat st;
+      if (stat(data_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
+          (isolated_service || st.st_uid == uid)) {
+        app_data_valid = true;
+        if (isolated_service) {
+          uid = st.st_uid;
+          LOGD("Isolated service mapped to app UID %d via %s", uid, data_dir);
+        }
+
+        const char *base = strrchr(data_dir, '/');
+        base = base ? base + 1 : data_dir;
+        size_t n = strnlen(base, sizeof(ctx->app_package));
+        if (n > 0 && n < sizeof(ctx->app_package))
+          memcpy(ctx->app_package, base, n + 1);
+      } else {
+        LOGW("Ignoring app data directory without expected ownership: %s", data_dir);
+      }
+      (*ctx->env)->ReleaseStringUTFChars(
+          ctx->env, *ctx->args.app->app_data_dir, data_dir);
+    } else if (isolated_service) {
+      LOGE("Failed to get isolated app data directory");
+      return;
     }
   }
+
+  /* Isolated UIDs must never be used for DenyList lookup when their app owner
+   * cannot be verified; otherwise the isolated process could evade the rule. */
+  if (isolated_service && ctx->args.app->app_data_dir && !app_data_valid) {
+    LOGE("Cannot validate isolated service app data directory");
+    return;
+  }
+
   if (!ctx->app_package[0] && ctx->process) {
     size_t n = strcspn(ctx->process, ":");
     if (n > 0 && n < sizeof(ctx->app_package)) {
@@ -1390,46 +1420,6 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
     }
   }
   LOGV("Resolved app policy package [%s]", ctx->app_package[0] ? ctx->app_package : "(unknown)");
-
-  /* INFO: Isolated services have different UIDs than the main apps. Because
-              numerous root implementations base themselves in the UID of the
-              app, we need to ensure that the UID sent to ReZygiskd to search
-              is the app's and not the isolated service, or else it will be
-              able to bypass DenyList.
-
-           All apps, and isolated processes, of *third-party* applications will
-             have their app_data_dir set. The system applications might not have
-             one, however it is unlikely they will create an isolated process,
-             and even if so, it should not impact in detections, performance or
-             any area.
-  */
-  uid_t uid = *ctx->args.app->uid;
-  if (IS_ISOLATED_SERVICE(uid) && ctx->args.app->app_data_dir) {
-    /* INFO: If the app is an isolated service, we use the UID of the
-               app's process data directory, which is the UID of the
-               app itself, which root implementations actually use.
-    */
-    const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
-    if (!data_dir) {
-      LOGE("Failed to get app data directory");
-
-      return;
-    }
-
-    struct stat st;
-    if (stat(data_dir, &st) == -1) {
-      PLOGE("Failed to stat app data directory [%s]", data_dir);
-
-      (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
-
-      return;
-    }
-
-    uid = st.st_uid;
-    LOGD("Isolated service being related to UID %d, app data dir: %s", uid, data_dir);
-
-    (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
-  }
 
   ctx->info_flags = rezygiskd_get_process_flags(uid, ctx->process);
   /* INFO: To ensure we are really using a clean mount namespace, we use
