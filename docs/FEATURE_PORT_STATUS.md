@@ -13,7 +13,9 @@ This is already implemented; it is not a missing subsystem.
 - `zygiskd/src/companion.c` resolves `zygisk_companion_entry`, acknowledges availability, and dispatches each client fd to a detached worker.
 - `loader/src/common/daemon.c::rezygiskd_connect_companion` and `loader/src/injector/hook.c::api_connect_companion` expose the existing Zygisk API.
 
-Porting action: retain this protocol and add regression coverage rather than importing a second broker. Important tests are invalid module index, module without companion entry, companion crash/restart, client disconnect during handoff, Zygote restart, fd ownership and SIGPIPE handling. Broker failure must return -1 to that requester and must not terminate zygiskd or block Zygote specialization.
+Porting action: retain this protocol rather than importing a second broker. A handoff race was fixed in `zygiskd/src/companion.c`: the worker is now created and detached before the success byte is sent, and module entry execution is gated until after that byte. Thread-creation or handshake failure closes only that request fd; it no longer reports success before a worker exists.
+
+Regression tests are still required for invalid module index, module without companion entry, companion crash/restart, client disconnect during handoff, Zygote restart, fd ownership, SIGPIPE, worker allocation failure, and pthread creation failure. Broker failure must return -1 to that requester and must not terminate zygiskd or block Zygote specialization.
 
 ### Per-module App allowlist / blocklist (P1)
 
@@ -56,7 +58,7 @@ Remaining namespace validation:
 ## Commit status
 
 - `34771d30`: Clean namespace creation now checks `unshare` and establishes recursive-slave propagation before unmounting.
-- Companion Broker: existing implementation retained; regression tests still required.
+- Companion Broker: existing implementation retained; request handoff acknowledgment race fixed; regression tests still required.
 - Per-module App policy: runtime parser, module-state integration, callback gating, and test source committed; compile and device tests remain outstanding.
 
 ## Build / device gate
