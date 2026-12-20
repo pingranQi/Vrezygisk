@@ -19,11 +19,11 @@ Regression tests are still required for invalid module index, module without com
 
 ### Per-module App allowlist / blocklist (P1)
 
-No per-module process policy was found in the loaded module structure or callback dispatch path. Current `rz_run_modules_pre/post` dispatches callbacks to every registered module. The daemon's `GetProcessFlags` only returns root-manager process flags; it does not return a per-module selection mask.
+The daemon protocol has no per-module process mask; `GetProcessFlags` returns root-manager process flags only. The branch already contains a local per-module policy path in the injector, so the port retains that design and hardens its parser, identity resolution, and callback lifecycle without adding a daemon protocol version.
 
-Implemented on this branch:
+Implemented and hardened on this branch:
 
-- Added `loader/src/injector/app_policy.h/.c` and wired the parser into `loader/Makefile`.
+- Validated `loader/src/injector/app_policy.h/.c` integration and retained its `loader/Makefile` build entry.
 - Each module can provide `rezygisk_apps.conf` in its module directory, read via the existing `GetModuleDir` dirfd API. No daemon protocol change is required.
 - Syntax: `mode=allow` or `mode=deny`, followed by exact package names. Blank lines and `#` comments are ignored.
 - Missing file defaults to allow-all for backward compatibility. Invalid, unreadable, embedded-NUL, over-16-KiB, or over-128-entry files reset to allow-all.
