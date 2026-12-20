@@ -443,7 +443,7 @@ static bool should_stop_inject(struct zygote_restart_guard *guard, const char *a
   struct timespec now = {0};
   if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
     PLOGE("clock_gettime(CLOCK_MONOTONIC) for %s-bit Zygote restart guard", abi);
-    return false;
+    return true;
   }
 
   return zygote_restart_guard_record(guard, now,
@@ -518,7 +518,7 @@ static bool ensure_daemon_created(bool is_64bit) {
     if (should_stop_inject64()) {                                        \
       LOGW("64-bit Zygote restarted too many times, stop injecting");    \
       tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
-      monitor_stop_reason = "64-bit Zygote crashed";                     \
+      monitor_stop_reason = "64-bit Zygote restart guard triggered";                     \
       ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
       break;                                                             \
     }                                                                     \
