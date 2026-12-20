@@ -35,7 +35,7 @@ static inline bool mountinfo_next_token(const char **cursor, char *out, size_t c
   const char *start = p;
   while (*p != '\0' && *p != ' ' && *p != '\t') p++;
   size_t len = (size_t)(p - start);
-  if (len == 0 || (out != NULL && len >= cap)) return false;
+  if (len == 0 || (out != NULL && (cap == 0 || len >= cap))) return false;
 
   if (out != NULL) {
     memcpy(out, start, len);
@@ -43,6 +43,37 @@ static inline bool mountinfo_next_token(const char **cursor, char *out, size_t c
   }
   *cursor = p;
   return true;
+}
+
+static inline bool mountinfo_parse_uint(const char *token, unsigned int *value) {
+  if (token == NULL || value == NULL || token[0] == '\0') return false;
+
+  unsigned int parsed = 0;
+  for (const char *p = token; *p != '\0'; p++) {
+    if (*p < '0' || *p > '9') return false;
+    unsigned int digit = (unsigned int)(*p - '0');
+    if (parsed > (UINT_MAX - digit) / 10u) return false;
+    parsed = parsed * 10u + digit;
+  }
+  *value = parsed;
+  return true;
+}
+
+static inline bool mountinfo_valid_device(const char *token) {
+  if (token == NULL) return false;
+  const char *colon = strchr(token, ':');
+  if (colon == NULL || colon == token || colon[1] == '\0' ||
+      strchr(colon + 1, ':') != NULL) return false;
+
+  char major_token[32];
+  size_t major_len = (size_t)(colon - token);
+  if (major_len >= sizeof(major_token)) return false;
+  memcpy(major_token, token, major_len);
+  major_token[major_len] = '\0';
+
+  unsigned int major_number = 0, minor_number = 0;
+  return mountinfo_parse_uint(major_token, &major_number) &&
+         mountinfo_parse_uint(colon + 1, &minor_number);
 }
 
 /* Parse: id parent major:minor root target options ... - fstype source superopts. */
@@ -59,22 +90,24 @@ static inline bool mountinfo_split_line(char *line, unsigned int *id,
   *separator = '\0';
 
   const char *p = line;
+  char token[64];
   while (*p == ' ' || *p == '\t') p++;
-  if (*p < '0' || *p > '9') return false;
+  if (!mountinfo_next_token(&p, token, sizeof(token))) return false;
 
   unsigned int parsed_id = 0;
-  for (; *p >= '0' && *p <= '9'; p++) {
-    unsigned int digit = (unsigned int)(*p - '0');
-    if (parsed_id > (UINT_MAX - digit) / 10u) return false;
-    parsed_id = parsed_id * 10u + digit;
-  }
-  if (*p != ' ' && *p != '\t') return false;
+  if (!mountinfo_parse_uint(token, &parsed_id)) return false;
 
-  /* Skip parent ID and major:minor; retain only fields used by root cleanup. */
-  if (!mountinfo_next_token(&p, NULL, 0) ||
-      !mountinfo_next_token(&p, NULL, 0) ||
-      !mountinfo_next_token(&p, root, root_cap) ||
-      !mountinfo_next_token(&p, target, target_cap)) return false;
+  unsigned int parent_id = 0;
+  if (!mountinfo_next_token(&p, token, sizeof(token)) ||
+      !mountinfo_parse_uint(token, &parent_id)) return false;
+
+  if (!mountinfo_next_token(&p, token, sizeof(token)) ||
+      !mountinfo_valid_device(token)) return false;
+
+  /* Keep root and mountpoint; optional fields are intentionally ignored. */
+  if (!mountinfo_next_token(&p, root, root_cap) ||
+      !mountinfo_next_token(&p, target, target_cap) ||
+      !mountinfo_next_token(&p, NULL, 0)) return false; /* mount options */
 
   const char *post = separator + 3;
   if (!mountinfo_next_token(&post, type, type_cap) ||
@@ -84,6 +117,7 @@ static inline bool mountinfo_split_line(char *line, unsigned int *id,
   mountinfo_unescape_octal(target);
   mountinfo_unescape_octal(source);
   *id = parsed_id;
+  (void)parent_id;
   return true;
 }
 
