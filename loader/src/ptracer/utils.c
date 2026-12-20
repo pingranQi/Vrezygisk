@@ -211,7 +211,7 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
 
   align_stack(regs, 0);
 
-  LOGV("calling remote function %%" PRIxPTR " args %zu", func_addr, args_size);
+  LOGV("calling remote function %" PRIxPTR " args %zu", func_addr, args_size);
 
   for (size_t i = 0; i < args_size; i++) {
     LOGV("arg %p", (void *)args[i]);
