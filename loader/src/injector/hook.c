@@ -1401,16 +1401,19 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
       }
       (*ctx->env)->ReleaseStringUTFChars(
           ctx->env, *ctx->args.app->app_data_dir, data_dir);
-    } else if (isolated_service) {
-      LOGE("Failed to get isolated app data directory");
-      return;
     }
   }
 
   /* Isolated UIDs must never be used for DenyList lookup when their app owner
-   * cannot be verified; otherwise the isolated process could evade the rule. */
+   * cannot be verified; otherwise the isolated process could evade the rule.
+   * With no trustworthy owner UID, use the clean namespace and do not dispatch
+   * third-party module callbacks for this process.
+   */
   if (isolated_service && !app_data_valid) {
-    LOGE("Cannot validate isolated service app data directory; skipping process-flag lookup");
+    LOGE("Cannot validate isolated service app data directory; using clean namespace and skipping modules");
+    FLAG_SET(ctx, DO_REVERT_UNMOUNT);
+    if (!update_mnt_ns(Clean, false))
+      LOGE("Failed to enter clean namespace for unresolved isolated service");
     return;
   }
 
