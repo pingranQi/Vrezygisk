@@ -1,6 +1,5 @@
 #include <assert.h>
 #include <stdio.h>
-#include <string.h>
 
 #include "../../loader/src/ptracer/zygote_restart_guard.h"
 
@@ -18,15 +17,23 @@ static void test_threshold_and_window(void) {
   assert(zygote_restart_guard_record(&guard, ts(120, 0), 30, 5));
   assert(guard.event_count == 5);
 
-  /* An event exactly 30 seconds after the previous event starts a new window. */
-  assert(!zygote_restart_guard_record(&guard, ts(150, 0), 30, 5));
+  /* A new burst starts once the first event is outside the 30-second window. */
+  assert(!zygote_restart_guard_record(&guard, ts(130, 0), 30, 5));
+  assert(guard.event_count == 1);
+}
+
+static void test_slow_restart_chain_does_not_accumulate(void) {
+  struct zygote_restart_guard guard = {0};
+  assert(!zygote_restart_guard_record(&guard, ts(10, 0), 30, 3));
+  assert(!zygote_restart_guard_record(&guard, ts(39, 0), 30, 3));
+  assert(!zygote_restart_guard_record(&guard, ts(68, 0), 30, 3));
   assert(guard.event_count == 1);
 }
 
 static void test_exact_boundary(void) {
   struct zygote_restart_guard guard = {0};
   assert(!zygote_restart_guard_record(&guard, ts(10, 900000000), 30, 2));
-  /* 29.5 seconds elapsed: still within the window. */
+  /* 29.5 seconds elapsed: still within the burst window. */
   assert(zygote_restart_guard_record(&guard, ts(40, 400000000), 30, 2));
 }
 
@@ -59,6 +66,7 @@ static void test_invalid_input(void) {
 
 int main(void) {
   test_threshold_and_window();
+  test_slow_restart_chain_does_not_accumulate();
   test_exact_boundary();
   test_clock_rollback_resets_window();
   test_saturation_and_independent_abis();
