@@ -19,19 +19,21 @@ Porting action: retain this protocol and add regression coverage rather than imp
 
 No per-module process policy was found in the loaded module structure or callback dispatch path. Current `rz_run_modules_pre/post` dispatches callbacks to every registered module. The daemon's `GetProcessFlags` only returns root-manager process flags; it does not return a per-module selection mask.
 
-Recommended implementation contract:
+Implemented on this branch:
 
-- Keep a small text config in each module directory, accessed via the existing `GetModuleDir` / `rezygiskd_get_module_dir(index)` dirfd API. Suggested filename: `rezygisk_apps.conf`.
-- Format: `mode=allow` or `mode=deny`, followed by exact package names, one per line; blank lines and lines beginning with `#` are ignored.
-- Default when the file is absent: allow all (backward compatible).
-- `mode=allow`: only listed packages receive that module's app callbacks.
-- `mode=deny`: listed packages are skipped; all others receive callbacks.
-- Reject malformed package tokens and overlong files; never treat a parse failure as an empty allowlist. On parse failure, fall back to allow-all and log once.
-- Resolve package identity once per specialization from validated `app_data_dir` basename, with UID ownership validation; use `nice_name` only as a fallback for ordinary non-isolated processes. Strip the `:process` suffix only for fallback matching. Shared UID and isolated-process cases need explicit tests.
-- Apply filtering to that module's pre/post app callbacks only. Do not suppress module entry/registration in the Zygote, server-specialize callbacks, or companion process unless a separate policy is explicitly added.
-- Cache parsed policy at module load. No file I/O, locks, heap allocation or package-manager calls in the hot callback loop.
+- Added `loader/src/injector/app_policy.h/.c` and wired the parser into `loader/Makefile`.
+- Each module can provide `rezygisk_apps.conf` in its module directory, read via the existing `GetModuleDir` dirfd API. No daemon protocol change is required.
+- Syntax: `mode=allow` or `mode=deny`, followed by exact package names. Blank lines and `#` comments are ignored.
+- Missing file defaults to allow-all for backward compatibility. Invalid, unreadable, embedded-NUL, over-16-KiB, or over-128-entry files reset to allow-all.
+- Policy is loaded once while modules are loaded in Zygote. App package identity uses the basename of `app_data_dir`, with `nice_name` minus the `:process` suffix as fallback.
+- Excluded apps skip that module's `zygisk_module_entry` and app pre/post callbacks, preventing module entry code from installing process-local hooks in excluded apps. Server-specialize callbacks remain unaffected.
+- The specialize decision is an exact string comparison over cached rules; it performs no file I/O, heap allocation, lock, or PackageManager query.
+- Added `loader/tests/app_policy_test.c` covering absent config, allow, deny, exact matching, unknown package identity, malformed entries, and empty allowlists. Test procedure: `docs/PER_MODULE_APP_POLICY.md`.
 
-Implementation touchpoints: `loader/src/injector/module.h` (policy fields), `loader/src/injector/hook.c::load_modules_only` (read config using module dirfd), `rz_run_modules_pre` and `rz_run_modules_post` (per-module decision), plus host tests for parser and matcher. A versioned binary daemon protocol is not needed for the first iteration.
+Review caveats:
+- Package basename is not validated against PackageManager or UID ownership; the code intentionally avoids framework queries in the Zygote hot path. Shared UID, secondary-user, isolated-process, and child-Zygote behavior still requires device validation.
+- Config changes require a Zygote restart.
+- The test source has been committed but has not been executed in this environment; NDK build and device validation remain outstanding.
 
 ### DenyList Namespace (P1)
 
@@ -55,7 +57,7 @@ Remaining namespace validation:
 
 - `34771d30`: Clean namespace creation now checks `unshare` and establishes recursive-slave propagation before unmounting.
 - Companion Broker: existing implementation retained; regression tests still required.
-- Per-module App policy: design specified here; runtime implementation and tests are not yet committed.
+- Per-module App policy: runtime parser, module-state integration, callback gating, and test source committed; compile and device tests remain outstanding.
 
 ## Build / device gate
 
