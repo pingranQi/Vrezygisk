@@ -36,7 +36,7 @@ build_and_run() {
   "$ROOT_DIR/tests/host/test_monitor_event_loop.c" -o "$TMP_DIR/test_monitor_event_loop"
 "$TMP_DIR/test_monitor_event_loop"
 
-# P1: exact zygote host matching is shared by monitor and regression tests.
+# P0: monotonic Zygote restart guard is independently host-testable.\n"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_zygote_restart_guard.c" -o "$TMP_DIR/test_zygote_restart_guard"\n"$TMP_DIR/test_zygote_restart_guard"\n\n# P1: exact zygote host matching is shared by monitor and regression tests.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_zygote_targets.c" -o "$TMP_DIR/test_zygote_targets"
 "$TMP_DIR/test_zygote_targets"
 
