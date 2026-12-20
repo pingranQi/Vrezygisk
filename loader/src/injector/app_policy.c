@@ -118,7 +118,8 @@ invalid:
 }
 
 bool rz_app_policy_match(const struct rz_app_policy *policy, const char *package_name) {
-  if (!policy || policy->mode == RZ_APP_POLICY_ALL || !package_name || !*package_name) return true;
+  if (!policy || policy->mode == RZ_APP_POLICY_ALL) return true;
+  if (!package_name || !*package_name) return policy->mode != RZ_APP_POLICY_ALLOW;
   bool found = false;
   for (size_t i = 0; i < policy->count; ++i) {
     if (!strcmp(policy->packages[i], package_name)) { found = true; break; }
