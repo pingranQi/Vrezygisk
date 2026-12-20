@@ -870,6 +870,12 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
 }
 
 long remote_syscall(int pid, struct user_regs_struct *regs, uintptr_t syscall_gadget, long sysnr, long *args, size_t args_size) {
+  if (pid <= 0 || regs == NULL || syscall_gadget == 0 || args_size > 6 ||
+      (args_size != 0 && args == NULL)) {
+    LOGE("invalid remote_syscall arguments");
+    return -1;
+  }
+
   LOGV("Remote syscall %ld args %zu at gadget %p", sysnr, args_size, (void *)syscall_gadget);
 
   long ret = -1;
@@ -988,7 +994,10 @@ long remote_syscall(int pid, struct user_regs_struct *regs, uintptr_t syscall_ga
 
   restore_regs:
     *regs = saved_regs;
-    if (!set_regs(pid, regs)) LOGE("Failed to restore regs after syscall");
+    if (!set_regs(pid, regs)) {
+      LOGE("Failed to restore registers after remote syscall");
+      ret = -1;
+    }
 
     return ret;
 }
