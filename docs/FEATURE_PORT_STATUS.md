@@ -27,14 +27,14 @@ Implemented and hardened on this branch:
 - Each module can provide `rezygisk_apps.conf` in its module directory, read via the existing `GetModuleDir` dirfd API. No daemon protocol change is required.
 - Syntax: `mode=allow` or `mode=deny`, followed by exact package names. Blank lines and `#` comments are ignored.
 - Missing file defaults to allow-all for backward compatibility. Invalid, unreadable, embedded-NUL, over-16-KiB, or over-128-entry files reset to allow-all.
-- Policy is loaded once while modules are loaded in Zygote. Package identity prefers the basename of `app_data_dir` only after confirming it is a directory and, for non-isolated apps, that its owner UID matches the specialize UID. Isolated services map to the owner UID of the validated app data directory. If unavailable, `nice_name` is used with the `:process` suffix removed.
+- Policy is loaded once while modules are loaded in Zygote. Package identity prefers the basename of `app_data_dir` only after `lstat` confirms it is a real directory (not a symlink) and, for non-isolated apps, that its owner UID matches the specialize UID. Isolated services map to the owner UID of the validated app data directory. If an isolated service has no verifiable app data directory, it enters the Clean mount namespace and skips third-party module callbacks rather than querying DenyList with an isolated UID. For ordinary apps, `nice_name` is used as fallback with the `:process` suffix removed.
 - Excluded apps skip that module's `zygisk_module_entry` and app pre/post callbacks, preventing module entry code from installing process-local hooks in excluded apps. Server-specialize callbacks remain unaffected.
 - The specialize decision is an exact string comparison over cached rules; it performs no file I/O, heap allocation, lock, or PackageManager query.
 - App post callbacks are now gated on successful entry into the pre-dispatch phase, preventing unmatched post callbacks after an early specialize validation failure.
 - Added `tests/host/test_app_policy.c` and wired it into `tests/host/run.sh`. Coverage includes missing config, allow/deny, exact matching, unknown package identity, malformed entries, empty allow/deny modes, embedded NUL, size limit, symlink and FIFO rejection. Test procedure: `sh tests/host/run.sh`.
 
 Review caveats:
-- Shared UID, secondary-user, isolated-process, and child-Zygote package resolution still requires device validation. The ownership check is intentionally performed without PackageManager calls.
+- Shared UID, secondary-user, isolated-process, and child-Zygote package resolution still requires device validation. The ownership check is intentionally performed without PackageManager calls. Verify the fail-closed Clean-namespace path for isolated services with null/unreadable `app_data_dir` on device.
 - Config changes require a Zygote restart.
 - Host parser tests and Android NDK builds are covered by the branch CI; real-device validation remains outstanding.
 
