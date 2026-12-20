@@ -70,6 +70,7 @@ A port requires a protocol/version design first: both daemon and loader must agr
 - The clean-namespace cleanup path now skips a candidate mount if it is unexpectedly still marked `shared:` after the recursive-slave transition. This is a fail-closed guard; the existing `unshare(CLONE_NEWNS)` plus `mount(MS_REC | MS_SLAVE)` sequence remains the primary isolation mechanism.
 - Extended host fixtures for shared, slave, unbindable, private and long-path mountinfo records.
 - The existing KSU/APatch CI matrix runs on every push to this staging branch.
+- Hardened `save_mns_fd()` handoff: the child now requires an explicit parent acknowledgement before exiting successfully; the parent validates the readiness byte, namespace-FD open, acknowledgement write and child exit status. Failure paths close any acquired namespace FD and reap the helper process.
 
 The parser and cleanup guard are implemented. Device-level namespace propagation behavior remains to be verified on real kernels. Open-FD/child-zygote inspection is not implemented yet; it requires a lifecycle design that accounts for descriptors remaining valid after mount detachment.
 
