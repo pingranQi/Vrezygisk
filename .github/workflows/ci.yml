@@ -2,7 +2,7 @@ name: Untrusted CI
 
 on:
   push:
-    branches: [ without-treat-wheel, feature/advanced-memory-runtime, integration/nya-yuki-reference-port, integration/vexzygisk-pr56-selective-port, feat/nyazygisk-krizygisk-port ]
+    branches: [ without-treat-wheel, feature/advanced-memory-runtime, integration/nya-yuki-reference-port, integration/vexzygisk-pr56-selective-port, feat/nyazygisk-krizygisk-port, feat/nyazygisk-reference-hardening ]
   pull_request:
   merge_group:
   workflow_dispatch:
