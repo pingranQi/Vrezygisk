@@ -265,6 +265,27 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     return NULL;
   }
 
+  /* Validate every file-backed PT_LOAD before using its virtual/file offsets. */
+  if (img->header->e_phnum != 0 && img->header->e_phoff != 0) {
+    ElfW(Phdr) *phdr = (ElfW(Phdr) *)((uintptr_t)img->header +
+                                     img->header->e_phoff);
+    for (ElfW(Half) i = 0; i < img->header->e_phnum; ++i) {
+      const ElfW(Phdr) *ph = &phdr[i];
+      if (ph->p_type != PT_LOAD) continue;
+
+      bool align_valid = ph->p_align <= 1 ||
+          ((ph->p_align & (ph->p_align - 1)) == 0 &&
+           (ph->p_vaddr % ph->p_align) == (ph->p_offset % ph->p_align));
+      if (ph->p_filesz > ph->p_memsz || !align_valid ||
+          !elf_file_range_valid(img->size, ph->p_offset, ph->p_filesz)) {
+        LOGE("Invalid PT_LOAD segment %u bounds/alignment in %s",
+             (unsigned int)i, elf);
+        ElfImg_destroy(img);
+        return NULL;
+      }
+    }
+  }
+
   ElfW(Shdr) *dynsym_shdr = NULL;
   ElfW(Shdr) *symtab_shdr = NULL;
 
