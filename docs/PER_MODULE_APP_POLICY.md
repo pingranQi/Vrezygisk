@@ -25,12 +25,12 @@ Blank lines and lines whose first non-space character is `#` are ignored. Packag
 ## Runtime behavior
 
 - Missing file: legacy behavior, all apps are eligible.
-- Valid `allow`: only listed packages receive that module's pre/post app-specialize callbacks.
-- Valid `deny`: listed packages skip that module's pre/post app-specialize callbacks.
-- `zygisk_module_entry`, server-specialize callbacks, and companion startup remain unchanged.
-- The file is read once while modules are loaded in Zygote. The specialize hot path does no file I/O, allocation, locking, or PackageManager query.
+- Valid `allow`: only listed packages execute that module's entry point and receive its app pre/post callbacks.
+- Valid `deny`: listed packages skip that module's entry point and app pre/post callbacks.
+- Server-specialize callbacks and daemon-owned companion lifecycle remain unchanged; the excluded app does not execute module entry code or request a companion connection.
+- The file is read once while modules are loaded in Zygote; changes require a Zygote restart. The specialize hot path does no file I/O, allocation, locking, or PackageManager query.
 - Package identity is taken from the basename of `app_data_dir`; when unavailable, `nice_name` is used with the `:process` suffix removed.
-- Invalid syntax, unreadable files, over 16 KiB files, or more than 128 entries fall back to allow-all to avoid accidentally disabling a module. In allow mode, an unresolved package identity does not match and is skipped.
+- Invalid syntax, embedded NUL, unreadable files, over-16-KiB files, or more than 128 entries fall back to allow-all to avoid accidentally disabling a module. In allow mode, an unresolved package identity does not match and is skipped.
 
 ## Bounds and security
 
