@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdbool.h>
 
 #include <dlfcn.h>
 #include <signal.h>
@@ -178,9 +179,15 @@ void companion_entry(int fd) {
     args->entry = module_entry;
     args->ready = false;
     args->cancelled = false;
-    if (pthread_mutex_init(&args->lock, NULL) != 0 ||
-        pthread_cond_init(&args->cond, NULL) != 0) {
-      LOGE(" - Failed to initialize companion worker synchronization");
+    if (pthread_mutex_init(&args->lock, NULL) != 0) {
+      LOGE(" - Failed to initialize companion worker mutex");
+      close(client_fd);
+      free(args);
+      continue;
+    }
+    if (pthread_cond_init(&args->cond, NULL) != 0) {
+      LOGE(" - Failed to initialize companion worker condition");
+      pthread_mutex_destroy(&args->lock);
       close(client_fd);
       free(args);
       continue;
