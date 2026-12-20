@@ -10,6 +10,7 @@
 #include <csoloader.h>
 
 #include "logging.h"
+#include "app_policy.h"
 
 #define REZYGISK_API_VERSION 5
 
@@ -161,6 +162,7 @@ struct rezygisk_module {
   void (*zygisk_module_entry)(void *, void *);
 
   bool unload;
+  struct rz_app_policy app_policy;
 };
 
 /*
