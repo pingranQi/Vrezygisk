@@ -1043,7 +1043,7 @@ static bool update_status(const char *message) {
   fprintf(prop, "%s[%s] %s%s", pre_section, status_text, module_text, post_section);
   if (!commit_status_file(prop, prop_tmp, "/data/adb/modules/rezygisk/module.prop")) return false;
 
-  if (environment_information64.root_impl || environment_information32.root_impl) {
+  {
     char json_tmp[PATH_MAX];
     FILE *json = open_status_file("/data/adb/rezygisk/state.json", json_tmp, sizeof(json_tmp));
     if (json == NULL) {
@@ -1059,9 +1059,10 @@ static bool update_status(const char *message) {
     fputs("{\n  \"schema_version\": 1,\n  \"uptime_ms\": ", json);
     fprintf(json, "%" PRIu64, uptime_ms);
     fputs(",\n  \"root\": ", json);
-    write_json_string(json, environment_information64.root_impl ?
-                            environment_information64.root_impl :
-                            environment_information32.root_impl);
+    const char *root_name = environment_information64.root_impl ?
+        environment_information64.root_impl : environment_information32.root_impl;
+    if (root_name != NULL) write_json_string(json, root_name);
+    else fputs("null", json);
 
     fputs(",\n  \"monitor\": {\n    \"pid\": ", json);
     fprintf(json, "%d,\n    \"state\": ", getpid());
@@ -1108,8 +1109,6 @@ static bool update_status(const char *message) {
 
     if (!commit_status_file(json, json_tmp, "/data/adb/rezygisk/state.json"))
       return false;
-  } else if (remove("/data/adb/rezygisk/state.json") == -1 && errno != ENOENT) {
-    PLOGE("failed to remove state.json");
   }
 
   LOGI("status updated: %s", status_text);
