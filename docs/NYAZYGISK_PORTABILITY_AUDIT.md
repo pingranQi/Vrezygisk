@@ -123,4 +123,17 @@ NyaZygisk:
 - `loader/src/injector/jni_hooks.hpp`
 - `loader/src/ptracer/zygote_abi.cpp`
 
-This audit commit intentionally changes documentation only. Runtime behavior is unchanged pending focused implementation and device validation.
+## Phase 2 implementation
+
+Implemented on `audit/nyazygisk-portability`:
+
+- Extracted the existing per-ABI Zygote restart counter into `loader/src/ptracer/zygote_restart_guard.h`.
+- The guard now counts a bounded burst of 5 Zygote starts within 30 seconds, anchored to the first event; repeated events spaced just under 30 seconds no longer accumulate indefinitely.
+- Added monotonic-clock failure handling that stops further injection rather than silently disabling the guard.
+- Kept independent 32-bit and 64-bit guard state and the existing ptrace monitor ownership.
+- Added host regression coverage for threshold, window expiry, slow restart chains, exact nanosecond boundary, clock rollback, saturation, ABI isolation, and invalid input.
+- Registered the test in `tests/host/run.sh`.
+
+Validation performed: the restart-guard test logic was compiled with strict warnings and AddressSanitizer/UndefinedBehaviorSanitizer in an isolated host harness and passed. The complete repository host suite and Android NDK builds have not yet been run; device validation remains pending.
+
+The original audit phase was documentation-only. Phase 2 adds the above runtime change; no other runtime subsystem was modified.
