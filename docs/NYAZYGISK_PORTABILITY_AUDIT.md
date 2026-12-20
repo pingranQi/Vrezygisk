@@ -137,3 +137,19 @@ Implemented on `audit/nyazygisk-portability`:
 Validation performed: the restart-guard test logic was compiled with strict warnings and AddressSanitizer/UndefinedBehaviorSanitizer in an isolated host harness and passed. The complete repository host suite and Android NDK builds have not yet been run; device validation remains pending.
 
 The original audit phase was documentation-only. Phase 2 adds the above runtime change; no other runtime subsystem was modified.
+
+
+## Phase 3 implementation — MountInfo validation
+
+Further inspection confirmed that Vrezygisk already uses `mountinfo_parser.h` from `zygiskd/src/utils.c` for its production namespace cleanup path. Its existing implementation already decodes escaped mount paths, performs exact path-boundary matching, selects relevant mounts, detaches in descending mount-ID order, and runs cleanup in a private recursive-slave namespace.
+
+Changes on this branch:
+- Validate the parent mount ID as an unsigned decimal integer.
+- Validate the device field as a bounded `major:minor` pair with overflow checks.
+- Require the mount-options field before the mandatory separator.
+- Reject malformed or truncated records instead of accepting partial structural data.
+- Extend host tests for tabs, malformed parent IDs, invalid/overflowing device numbers, missing mount options, and mount-ID overflow.
+
+Nya's KernelSU loop-source matching was reviewed but not copied: Vrezygisk already selects the `/data/adb/modules` mount and descendants by mount target/root. Extending selection to every mount sharing a loop-device source could detach unrelated mounts in the target namespace without demonstrated device evidence. Revisit only if a supported KernelSU layout is shown to leave module mounts behind.
+
+Validation performed: the updated MountInfo parser test compiled with `-Wall -Wextra -Werror` and ASan/UBSan in an isolated host harness and passed. Full host-suite, NDK, and device validation remain pending.
