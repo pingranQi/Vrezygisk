@@ -435,6 +435,10 @@ void rezygiskd_listener_stop() {
 }
 
 #define MAX_RETRY_COUNT 5
+#define MAX_DAEMON_RESTARTS 3
+
+static unsigned int daemon_restart_attempts64 = 0;
+static unsigned int daemon_restart_attempts32 = 0;
 
 #define CREATE_ZYGOTE_START_COUNTER(abi)             \
   struct timespec last_zygote##abi = {               \
@@ -461,10 +465,17 @@ CREATE_ZYGOTE_START_COUNTER(32)
 
 static bool ensure_daemon_created(bool is_64bit) {
   struct rezygiskd_status *status = is_64bit ? &status64 : &status32;
+  unsigned int *restart_attempts = is_64bit ?
+      &daemon_restart_attempts64 : &daemon_restart_attempts32;
   if (status->daemon_pid != -1) {
     LOGI("ReZygiskd%s already running", is_64bit ? "64" : "32");
-
     return status->daemon_running;
+  }
+
+  if (*restart_attempts > MAX_DAEMON_RESTARTS) {
+    LOGE("ReZygiskd%s restart budget exhausted (%u/%u)",
+         is_64bit ? "64" : "32", *restart_attempts, MAX_DAEMON_RESTARTS);
+    return false;
   }
 
   pid_t pid = fork();
@@ -488,7 +499,14 @@ static bool ensure_daemon_created(bool is_64bit) {
   status->supported = true;
   status->daemon_pid = pid;
   status->daemon_running = true;
+  free(status->daemon_error_info);
+  status->daemon_error_info = NULL;
+  if (*restart_attempts != 0)
+    LOGI("ReZygiskd%s restarted (attempt %u/%u)",
+         is_64bit ? "64" : "32", *restart_attempts,
+         MAX_DAEMON_RESTARTS);
 
+  update_status(NULL);
   return true;
 }
 
@@ -499,16 +517,19 @@ static bool ensure_daemon_created(bool is_64bit) {
                                                                   \
     LOGW("daemon" #abi " pid %d exited: %s", pid, status_str);    \
     status##abi.daemon_running = false;                           \
+    status##abi.daemon_pid = -1;                                  \
+    if (daemon_restart_attempts##abi < UINT_MAX)                  \
+      daemon_restart_attempts##abi++;                             \
                                                                   \
-    if (!status##abi.daemon_error_info) {                         \
-      status##abi.daemon_error_info = strdup(status_str);         \
-      if (!status##abi.daemon_error_info) {                       \
-        LOGE("malloc daemon" #abi " error info failed");          \
+    free(status##abi.daemon_error_info);                          \
+    status##abi.daemon_error_info = strdup(status_str);           \
+    if (!status##abi.daemon_error_info)                           \
+      LOGE("malloc daemon" #abi " error info failed");            \
                                                                   \
-        return;                                                   \
-      }                                                           \
-    }                                                             \
+    if (daemon_restart_attempts##abi > MAX_DAEMON_RESTARTS)       \
+      LOGE("daemon" #abi " restart budget exhausted");            \
                                                                   \
+    update_status(NULL);                                          \
     continue;                                                     \
   }
 
