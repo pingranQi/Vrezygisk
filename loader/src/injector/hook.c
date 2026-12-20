@@ -46,6 +46,7 @@ enum {
   SERVER_FORK_AND_SPECIALIZE,
   DO_REVERT_UNMOUNT,
   SKIP_FD_SANITIZATION,
+  APP_MODULES_STARTED,
 
   FLAG_MAX
 };
@@ -1341,7 +1342,8 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
     struct rezygisk_module *m = &zygisk_modules[i];
 
     if (FLAG_GET(ctx, APP_SPECIALIZE)) {
-      if (rz_app_policy_match(&m->app_policy, ctx->app_package))
+      if (FLAG_GET(ctx, APP_MODULES_STARTED) &&
+          rz_app_policy_match(&m->app_policy, ctx->app_package))
         rz_module_call_post_app_specialize(m, ctx->args.app);
     }
     else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_post_server_specialize(m, ctx->args.server);
@@ -1475,7 +1477,10 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
 
   /* INFO: Executed after setns to ensure a module can update the mounts of an
               application without worrying about it being overwritten by setns.
+     Mark dispatch before entering module code so an early specialize failure
+     cannot produce post callbacks without a matching pre/entry callback.
   */
+  FLAG_SET(ctx, APP_MODULES_STARTED);
   rz_run_modules_pre(ctx);
 
   /* INFO: The modules may request that although the process is NOT in
