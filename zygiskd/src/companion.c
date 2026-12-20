@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdbool.h>
 
 #include <dlfcn.h>
 #include <signal.h>
@@ -21,6 +22,10 @@ typedef void (*zygisk_companion_entry)(int);
 struct companion_module_thread_args {
   int fd;
   zygisk_companion_entry entry;
+  pthread_mutex_t lock;
+  pthread_cond_t cond;
+  bool ready;
+  bool cancelled;
 };
 
 zygisk_companion_entry load_module(int fd) {
@@ -52,6 +57,24 @@ void *entry_thread(void *arg) {
 
   int fd = args->fd;
   zygisk_companion_entry module_entry = args->entry;
+
+  /* Do not enter module code until the requester has received its success byte. */
+  pthread_mutex_lock(&args->lock);
+  while (!args->ready) {
+    if (pthread_cond_wait(&args->cond, &args->lock) != 0) {
+      args->cancelled = true;
+      break;
+    }
+  }
+  bool cancelled = args->cancelled;
+  pthread_mutex_unlock(&args->lock);
+  pthread_cond_destroy(&args->cond);
+  pthread_mutex_destroy(&args->lock);
+  if (cancelled) {
+    close(fd);
+    free(args);
+    return NULL;
+  }
 
   struct stat st0 = { 0 };
   if (fstat(fd, &st0) == -1) {
@@ -154,31 +177,59 @@ void companion_entry(int fd) {
 
     args->fd = client_fd;
     args->entry = module_entry;
-
-    LOGI("New companion request.\n - Module name: %s\n - Client fd: %d\n", name, client_fd);
-
-    ret = write_uint8_t(client_fd, 1);
-    if (ret != sizeof(uint8_t)) {
-      LOGE("Failed to send client_fd in ZygiskdCompanion: Expected %zu, got %zd", sizeof(uint8_t), ret);
-
-      free(args);
+    args->ready = false;
+    args->cancelled = false;
+    if (pthread_mutex_init(&args->lock, NULL) != 0) {
+      LOGE(" - Failed to initialize companion worker mutex");
       close(client_fd);
-
-      /* A disconnected requester is isolated to this hand-off. */
+      free(args);
       continue;
     }
+    if (pthread_cond_init(&args->cond, NULL) != 0) {
+      LOGE(" - Failed to initialize companion worker condition");
+      pthread_mutex_destroy(&args->lock);
+      close(client_fd);
+      free(args);
+      continue;
+    }
+
+    LOGI("New companion request.\n - Module name: %s\n - Client fd: %d\n", name, client_fd);
 
     pthread_t thread;
     if (pthread_create(&thread, NULL, entry_thread, (void *)args) != 0) {
       LOGE(" - Failed to create thread for companion module");
-
+      pthread_cond_destroy(&args->cond);
+      pthread_mutex_destroy(&args->lock);
       close(client_fd);
       free(args);
-
       continue;
     }
 
-    pthread_detach(thread);
+    if (pthread_detach(thread) != 0) {
+      LOGE(" - Failed to detach companion worker");
+      pthread_mutex_lock(&args->lock);
+      args->cancelled = true;
+      args->ready = true;
+      pthread_cond_signal(&args->cond);
+      pthread_mutex_unlock(&args->lock);
+      pthread_join(thread, NULL);
+      continue;
+    }
+
+    /* Publish success only after a worker exists; release it after the handshake. */
+    ret = write_uint8_t(client_fd, 1);
+    pthread_mutex_lock(&args->lock);
+    args->cancelled = (ret != sizeof(uint8_t));
+    args->ready = true;
+    pthread_cond_signal(&args->cond);
+    pthread_mutex_unlock(&args->lock);
+
+    if (ret != sizeof(uint8_t)) {
+      LOGE("Failed to send companion hand-off response: expected %zu, got %zd",
+           sizeof(uint8_t), ret);
+      /* Worker owns and closes client_fd after observing cancellation. */
+      continue;
+    }
   }
 
   cleanup:

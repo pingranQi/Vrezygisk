@@ -16,6 +16,13 @@ build_and_run() {
   "$TMP_DIR/$name"
 }
 
+# P1: per-module app allow/deny policy parser and bounded file handling.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/tests/host/stubs" \
+  -I"$ROOT_DIR/loader/src/injector" \
+  "$ROOT_DIR/loader/src/injector/app_policy.c" \
+  "$ROOT_DIR/tests/host/test_app_policy.c" -o "$TMP_DIR/test_app_policy"
+"$TMP_DIR/test_app_policy"
+
 # P0: length-prefixed daemon IPC strings reject oversized and truncated frames.
 "$CC_BIN" $CFLAGS -I"$ROOT_DIR/tests/host" -I"$ROOT_DIR/loader/src/include" \
   "$ROOT_DIR/loader/src/common/socket_utils.c" \

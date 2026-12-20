@@ -26,6 +26,7 @@
 #include "hiding.h"
 #include "misc.h"
 #include "module.h"
+#include "app_policy.h"
 
 #include "art_method.h"
 #include "cpp_strings.h"
@@ -45,6 +46,7 @@ enum {
   SERVER_FORK_AND_SPECIALIZE,
   DO_REVERT_UNMOUNT,
   SKIP_FD_SANITIZATION,
+  APP_MODULES_STARTED,
 
   FLAG_MAX
 };
@@ -75,6 +77,7 @@ struct zygisk_context {
   } args;
 
   const char *process;
+  char app_package[256];
 
   int pid;
   uint32_t flags;
@@ -1245,6 +1248,9 @@ static bool load_modules_only(void) {
   }
 
   for (size_t i = 0; i < ms.modules_count; i++) {
+    /* Daemon entries compact after failures; loaded index remains authoritative. */
+    struct rezygisk_module *current = &zygisk_modules[zygisk_module_length];
+    memset(current, 0, sizeof(*current));
     const char *lib_path = ms.modules[i];
 
     if (!csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path)) {
@@ -1255,7 +1261,7 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1266,7 +1272,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1274,13 +1280,26 @@ static bool load_modules_only(void) {
     zygisk_modules[zygisk_module_length].dev = st.st_dev;
     zygisk_modules[zygisk_module_length].ino = st.st_ino;
 
+    /* Load policy once in Zygote; specialize hot paths perform only exact string compares. */
+    int module_dir_fd = rezygiskd_get_module_dir(zygisk_module_length);
+    if (module_dir_fd >= 0) {
+      if (!rz_app_policy_load(module_dir_fd, &zygisk_modules[zygisk_module_length].app_policy))
+        LOGW("Module [%s] app policy invalid; using allow-all", lib_path);
+      close(module_dir_fd);
+    } else {
+      LOGW("Module [%s] directory unavailable; app policy defaults to allow-all", lib_path);
+      memset(&zygisk_modules[zygisk_module_length].app_policy, 0,
+             sizeof(zygisk_modules[zygisk_module_length].app_policy));
+    }
+
     void *entry = csoloader_get_symbol(&zygisk_modules[zygisk_module_length].lib, "zygisk_module_entry");
     if (!entry) {
       LOGE("Failed to find entry point in module [%s]", lib_path);
 
+      rz_app_policy_free(&zygisk_modules[zygisk_module_length].app_policy);
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1302,10 +1321,16 @@ static bool load_modules_only(void) {
 
 static void rz_run_modules_pre(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
+    /* Excluded apps must not execute module entry code or install process-local hooks. */
+    if (FLAG_GET(ctx, APP_SPECIALIZE) &&
+        !rz_app_policy_match(&zygisk_modules[i].app_policy, ctx->app_package)) continue;
+
     rz_module_call_on_load(&zygisk_modules[i], ctx->env);
 
-    if (FLAG_GET(ctx, APP_SPECIALIZE)) rz_module_call_pre_app_specialize(&zygisk_modules[i], ctx->args.app);
-    else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_pre_server_specialize(&zygisk_modules[i], ctx->args.server);
+    if (FLAG_GET(ctx, APP_SPECIALIZE))
+      rz_module_call_pre_app_specialize(&zygisk_modules[i], ctx->args.app);
+    else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE))
+      rz_module_call_pre_server_specialize(&zygisk_modules[i], ctx->args.server);
   }
 }
 
@@ -1316,7 +1341,11 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
     struct rezygisk_module *m = &zygisk_modules[i];
 
-    if (FLAG_GET(ctx, APP_SPECIALIZE)) rz_module_call_post_app_specialize(m, ctx->args.app);
+    if (FLAG_GET(ctx, APP_SPECIALIZE)) {
+      if (FLAG_GET(ctx, APP_MODULES_STARTED) &&
+          rz_app_policy_match(&m->app_policy, ctx->app_package))
+        rz_module_call_post_app_specialize(m, ctx->args.app);
+    }
     else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_post_server_specialize(m, ctx->args.server);
 
     if (!m->unload) {
@@ -1343,45 +1372,59 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
 static void rz_app_specialize_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, APP_SPECIALIZE);
 
-  /* INFO: Isolated services have different UIDs than the main apps. Because
-              numerous root implementations base themselves in the UID of the
-              app, we need to ensure that the UID sent to ReZygiskd to search
-              is the app's and not the isolated service, or else it will be
-              able to bypass DenyList.
-
-           All apps, and isolated processes, of *third-party* applications will
-             have their app_data_dir set. The system applications might not have
-             one, however it is unlikely they will create an isolated process,
-             and even if so, it should not impact in detections, performance or
-             any area.
-  */
+  /* Resolve package from a UID-owned app data directory when possible. */
+  ctx->app_package[0] = '\0';
   uid_t uid = *ctx->args.app->uid;
-  if (IS_ISOLATED_SERVICE(uid) && ctx->args.app->app_data_dir) {
-    /* INFO: If the app is an isolated service, we use the UID of the
-               app's process data directory, which is the UID of the
-               app itself, which root implementations actually use.
-    */
-    const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
-    if (!data_dir) {
-      LOGE("Failed to get app data directory");
+  bool isolated_service = IS_ISOLATED_SERVICE(uid);
+  bool app_data_valid = false;
 
-      return;
+  if (ctx->args.app->app_data_dir && *ctx->args.app->app_data_dir) {
+    const char *data_dir = (*ctx->env)->GetStringUTFChars(
+        ctx->env, *ctx->args.app->app_data_dir, NULL);
+    if (data_dir) {
+      struct stat st;
+      if (lstat(data_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
+          (isolated_service || st.st_uid == uid)) {
+        app_data_valid = true;
+        if (isolated_service) {
+          uid = st.st_uid;
+          LOGD("Isolated service mapped to app UID %d via %s", uid, data_dir);
+        }
+
+        const char *base = strrchr(data_dir, '/');
+        base = base ? base + 1 : data_dir;
+        size_t n = strnlen(base, sizeof(ctx->app_package));
+        if (n > 0 && n < sizeof(ctx->app_package))
+          memcpy(ctx->app_package, base, n + 1);
+      } else {
+        LOGW("Ignoring app data directory without expected ownership: %s", data_dir);
+      }
+      (*ctx->env)->ReleaseStringUTFChars(
+          ctx->env, *ctx->args.app->app_data_dir, data_dir);
     }
-
-    struct stat st;
-    if (stat(data_dir, &st) == -1) {
-      PLOGE("Failed to stat app data directory [%s]", data_dir);
-
-      (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
-
-      return;
-    }
-
-    uid = st.st_uid;
-    LOGD("Isolated service being related to UID %d, app data dir: %s", uid, data_dir);
-
-    (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
   }
+
+  /* Isolated UIDs must never be used for DenyList lookup when their app owner
+   * cannot be verified; otherwise the isolated process could evade the rule.
+   * With no trustworthy owner UID, use the clean namespace and do not dispatch
+   * third-party module callbacks for this process.
+   */
+  if (isolated_service && !app_data_valid) {
+    LOGE("Cannot validate isolated service app data directory; using clean namespace and skipping modules");
+    FLAG_SET(ctx, DO_REVERT_UNMOUNT);
+    if (!update_mnt_ns(Clean, false))
+      LOGE("Failed to enter clean namespace for unresolved isolated service");
+    return;
+  }
+
+  if (!ctx->app_package[0] && ctx->process) {
+    size_t n = strcspn(ctx->process, ":");
+    if (n > 0 && n < sizeof(ctx->app_package)) {
+      memcpy(ctx->app_package, ctx->process, n);
+      ctx->app_package[n] = '\0';
+    }
+  }
+  LOGV("Resolved app policy package [%s]", ctx->app_package[0] ? ctx->app_package : "(unknown)");
 
   ctx->info_flags = rezygiskd_get_process_flags(uid, ctx->process);
   /* INFO: To ensure we are really using a clean mount namespace, we use
@@ -1437,7 +1480,10 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
 
   /* INFO: Executed after setns to ensure a module can update the mounts of an
               application without worrying about it being overwritten by setns.
+     Mark dispatch before entering module code so an early specialize failure
+     cannot produce post callbacks without a matching pre/entry callback.
   */
+  FLAG_SET(ctx, APP_MODULES_STARTED);
   rz_run_modules_pre(ctx);
 
   /* INFO: The modules may request that although the process is NOT in
@@ -1590,8 +1636,9 @@ static void rz_cleanup(struct zygisk_context *ctx) {
     plt_hook_list_count = 0;
   }
 
-  /* INFO: Strip out all API function pointers */
+  /* Free Zygote-copied policy allocations in this specialized child. */
   for (size_t i = 0; i < zygisk_module_length; i++) {
+    rz_app_policy_free(&zygisk_modules[i].app_policy);
     memset(&zygisk_modules[i], 0, sizeof(zygisk_modules[i]));
   }
 

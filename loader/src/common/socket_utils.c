@@ -94,10 +94,18 @@ ssize_t write_fd(int fd, int sendfd) {
 
   memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
 
-  ssize_t ret = sendmsg(fd, &msg, MSG_NOSIGNAL);
+  ssize_t ret;
+  do {
+    ret = sendmsg(fd, &msg, MSG_NOSIGNAL);
+  } while (ret == -1 && errno == EINTR);
   if (ret == -1) {
     PLOGE("sendmsg");
 
+    return -1;
+  }
+
+  if (ret != (ssize_t)sizeof(buf)) {
+    LOGE("sendmsg transferred an incomplete fd payload (%zd)", ret);
     return -1;
   }
 

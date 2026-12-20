@@ -223,9 +223,12 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
     close(companion_fd);
 
     int status = 0;
-    waitpid(pid, &status, 0);
+    pid_t waited;
+    do {
+      waited = waitpid(pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
 
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
       LOGE("Exited with status %d", status);
 
       close(daemon_fd);
@@ -619,7 +622,7 @@ void zygiskd_start(char *restrict argv[]) {
         if (module->companion >= 0) {
           LOGI(" - Sending companion fd socket of module \"%s\"", module->name);
 
-          if (write_fd(module->companion, client_fd) == -1) {
+          if (write_fd(module->companion, client_fd) != 1) {
             LOGE(" - Failed to send companion fd socket of module \"%s\"", module->name);
 
             ret = write_uint8_t(client_fd, 0);

@@ -214,11 +214,11 @@ int unix_listener_from_path(const char *restrict path) {
 
 ssize_t write_fd(int fd, int sendfd) {
   char cmsgbuf[CMSG_SPACE(sizeof(int))];
-  char buf[1] = { 0 };
+  char payload = 0;
 
   struct iovec iov = {
-    .iov_base = buf,
-    .iov_len = sizeof(buf)
+    .iov_base = &payload,
+    .iov_len = sizeof(payload)
   };
 
   struct msghdr msg = {
@@ -232,28 +232,30 @@ ssize_t write_fd(int fd, int sendfd) {
   cmsg->cmsg_len = CMSG_LEN(sizeof(int));
   cmsg->cmsg_level = SOL_SOCKET;
   cmsg->cmsg_type = SCM_RIGHTS;
-
   memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
 
-  ssize_t ret = sendmsg(fd, &msg, 0);
+  ssize_t ret;
+  do {
+    ret = sendmsg(fd, &msg, MSG_NOSIGNAL);
+  } while (ret == -1 && errno == EINTR);
   if (ret == -1) {
     LOGE("sendmsg: %s", strerror(errno));
-
     return -1;
   }
-
+  if (ret != (ssize_t)sizeof(payload)) {
+    LOGE("sendmsg transferred an incomplete fd payload (%zd)", ret);
+    return -1;
+  }
   return ret;
 }
 
 int read_fd(int fd) {
   char cmsgbuf[CMSG_SPACE(sizeof(int))];
-
-  int cnt = 1;
+  char payload = 0;
   struct iovec iov = {
-    .iov_base = &cnt,
-    .iov_len = sizeof(cnt)
+    .iov_base = &payload,
+    .iov_len = sizeof(payload)
   };
-
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
@@ -261,31 +263,42 @@ int read_fd(int fd) {
     .msg_controllen = sizeof(cmsgbuf)
   };
 
-  ssize_t ret = recvmsg(fd, &msg, MSG_WAITALL);
+  ssize_t ret;
+  do {
+    ret = recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC);
+  } while (ret == -1 && errno == EINTR);
   if (ret == -1) {
     LOGE("recvmsg: %s", strerror(errno));
-
     return -1;
   }
 
-  struct cmsghdr *cmsg;
-  int sendfd = -1;
+  int received_fd = -1;
+  size_t received_count = 0;
+  for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+       cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len < CMSG_LEN(0)) continue;
 
-  for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS || cmsg->cmsg_len < CMSG_LEN(sizeof(int))) continue;
+    size_t data_len = cmsg->cmsg_len - CMSG_LEN(0);
+    if (data_len % sizeof(int) != 0) continue;
 
-    memcpy(&sendfd, CMSG_DATA(cmsg), sizeof(int));
-
-    break;
+    size_t count = data_len / sizeof(int);
+    const int *fds = (const int *)CMSG_DATA(cmsg);
+    for (size_t i = 0; i < count; ++i) {
+      if (received_count++ == 0) received_fd = fds[i];
+      else close(fds[i]);
+    }
   }
 
-  if (sendfd == -1) {
-    LOGE("Failed to receive fd: No valid fd found in ancillary data.");
-
+  if (ret != (ssize_t)sizeof(payload) ||
+      (msg.msg_flags & MSG_CTRUNC) != 0 ||
+      received_count != 1 || received_fd < 0) {
+    if (received_fd >= 0) close(received_fd);
+    LOGE("Failed to receive exactly one complete fd in read_fd");
     return -1;
   }
 
-  return sendfd;
+  return received_fd;
 }
 
 #define write_func(type)                    \
@@ -683,7 +696,28 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     }
 
     if (mns_state == Clean) {
-      unshare(CLONE_NEWNS);
+      /*
+       * A private copy alone is not enough: inherited shared mounts can
+       * propagate detach operations back into the source namespace.
+       * Convert the new namespace to recursive-slave before touching mounts.
+       */
+      if (unshare(CLONE_NEWNS) == -1) {
+        LOGE("unshare(CLONE_NEWNS): %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) == -1)
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+
+        goto finalize_mns_fork;
+      }
+
+      if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == -1) {
+        LOGE("mount(MS_REC | MS_SLAVE): %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) == -1)
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+
+        goto finalize_mns_fork;
+      }
 
       if (!umount_root(impl)) {
         LOGE("Failed to umount root");
