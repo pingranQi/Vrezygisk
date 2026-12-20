@@ -32,6 +32,19 @@ int main(void) {
   assert(mountinfo_parse_propagation(private_line, &shared, &master, &unbindable));
   assert(!shared && !master && !unbindable);
 
+  /* Long root/mountpoint fields must not be constrained by the tag buffer. */
+  char long_root[201], long_target[201], long_line[1024];
+  memset(long_root, 'r', sizeof(long_root) - 1);
+  long_root[sizeof(long_root) - 1] = '\0';
+  memset(long_target, 't', sizeof(long_target) - 1);
+  long_target[sizeof(long_target) - 1] = '\0';
+  int long_len = snprintf(long_line, sizeof(long_line),
+      "24 1 0:34 /%s /%s rw shared:3 - tmpfs tmpfs rw",
+      long_root, long_target);
+  assert(long_len > 0 && (size_t)long_len < sizeof(long_line));
+  assert(mountinfo_parse_propagation(long_line, &shared, &master, &unbindable));
+  assert(shared && !master && !unbindable);
+
   assert(mountinfo_path_at_or_under("/data/adb/modules", "/data/adb/modules"));
   assert(mountinfo_path_at_or_under("/data/adb/modules/x", "/data/adb/modules"));
   assert(!mountinfo_path_at_or_under("/data/adb/modules_extra/x", "/data/adb/modules"));
