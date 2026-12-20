@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <limits.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <string.h>
 #include <time.h>
@@ -936,6 +937,48 @@ static void build_module_text(char *dst, size_t cap) {
     }                                                                                \
   }
 
+static void write_json_string(FILE *out, const char *value) {
+  fputc('"', out);
+  if (value != NULL) {
+    const unsigned char *p = (const unsigned char *)value;
+    for (; *p != '\0'; ++p) {
+      switch (*p) {
+        case '"': fputs("\\\"", out); break;
+        case '\\': fputs("\\\\", out); break;
+        case '\b': fputs("\\b", out); break;
+        case '\f': fputs("\\f", out); break;
+        case '\n': fputs("\\n", out); break;
+        case '\r': fputs("\\r", out); break;
+        case '\t': fputs("\\t", out); break;
+        default:
+          if (*p < 0x20) fprintf(out, "\\u%04x", (unsigned int)*p);
+          else fputc(*p, out);
+      }
+    }
+  }
+  fputc('"', out);
+}
+
+static const char *monitor_state_name(enum ptracer_tracing_state state) {
+  switch (state) {
+    case TRACING: return "tracing";
+    case STOPPING: return "stopping";
+    case STOPPED: return "stopped";
+    case EXITING: return "exiting";
+  }
+  return "unknown";
+}
+
+static void write_json_modules(FILE *out,
+                               const struct environment_information *info) {
+  fputc('[', out);
+  for (uint32_t i = 0; i < info->modules_len; ++i) {
+    if (i != 0) fputs(", ", out);
+    write_json_string(out, info->modules ? info->modules[i] : NULL);
+  }
+  fputc(']', out);
+}
+
 static bool update_status(const char *message) {
   char module_text[1024];
   build_module_text(module_text, sizeof(module_text));
@@ -984,79 +1027,68 @@ static bool update_status(const char *message) {
     FILE *json = open_status_file("/data/adb/rezygisk/state.json", json_tmp, sizeof(json_tmp));
     if (json == NULL) {
       PLOGE("failed to open state.json");
-
       return false;
     }
 
-    fprintf(json, "{\n");
-    fprintf(json, "  \"root\": \"%s\",\n", environment_information64.root_impl ? environment_information64.root_impl : environment_information32.root_impl);
+    struct timespec now = { 0 };
+    (void)clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t uptime_ms = (uint64_t)now.tv_sec * 1000U +
+                         (uint64_t)now.tv_nsec / 1000000U;
 
-    fprintf(json, "  \"monitor\": {\n");
-    fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",\n", monitor_stop_reason);
-    else fprintf(json, "\n");
+    fputs("{\n  \"schema_version\": 1,\n  \"uptime_ms\": ", json);
+    fprintf(json, "%" PRIu64, uptime_ms);
+    fputs(",\n  \"root\": ", json);
+    write_json_string(json, environment_information64.root_impl ?
+                            environment_information64.root_impl :
+                            environment_information32.root_impl);
 
-    if (status64.supported || status32.supported)
-      fprintf(json, "  },\n");
-    else
-      fprintf(json, "  }\n");
+    fputs(",\n  \"monitor\": {\n    \"pid\": ", json);
+    fprintf(json, "%d,\n    \"state\": ", getpid());
+    write_json_string(json, monitor_state_name(tracing_state));
+    fputs(",\n    \"state_code\": ", json);
+    fprintf(json, "%d,\n    \"reason\": ", tracing_state);
+    write_json_string(json, monitor_stop_reason);
+    fputs("\n  },\n  \"daemon\": {", json);
 
-
-    if (status64.supported || status32.supported) {
-      fprintf(json, "  \"rezygiskd\": {\n");
-      if (status64.supported) {
-        fprintf(json, "    \"64\": {\n");
-        fprintf(json, "      \"state\": %d,\n", status64.daemon_running);
-        if (status64.daemon_error_info) fprintf(json, "      \"reason\": \"%s\",\n", status64.daemon_error_info);
-        fprintf(json, "      \"modules\": [");
-
-        if (environment_information64.modules) for (uint32_t i = 0; i < environment_information64.modules_len; i++) {
-          if (i > 0) fprintf(json, ", ");
-          fprintf(json, "\"%s\"", environment_information64.modules[i]);
-        }
-
-        fprintf(json, "]\n");
-        fprintf(json, "    }");
-        if (status32.supported) fprintf(json, ",\n");
-        else fprintf(json, "\n");
-      }
-
-      if (status32.supported) {
-        fprintf(json, "    \"32\": {\n");
-        fprintf(json, "      \"state\": %d,\n", status32.daemon_running);
-        if (status32.daemon_error_info) fprintf(json, "      \"reason\": \"%s\",\n", status32.daemon_error_info);
-        fprintf(json, "      \"modules\": [");
-
-        if (environment_information32.modules) for (uint32_t i = 0; i < environment_information32.modules_len; i++) {
-          if (i > 0) fprintf(json, ", ");
-          fprintf(json, "\"%s\"", environment_information32.modules[i]);
-        }
-
-        fprintf(json, "]\n");
-        fprintf(json, "    }\n");
-      }
-
-      fprintf(json, "  },\n");
-
-      fprintf(json, "  \"zygote\": {\n");
-      if (status64.supported) {
-        fprintf(json, "    \"64\": %d", status64.zygote_injected);
-        if (status32.supported && status32.zygote_injected) fprintf(json, ",\n");
-        else fprintf(json, "\n");
-      }
-      if (status32.supported && status32.zygote_injected) {
-        fprintf(json, "    \"32\": %d\n", status32.zygote_injected);
-      }
-      fprintf(json, "  }\n");
+    bool comma = false;
+    if (status64.supported) {
+      fputs("\n    \"64\": {\n      \"pid\": ", json);
+      fprintf(json, "%d,\n      \"running\": %s,\n      \"error\": ",
+              status64.daemon_pid,
+              status64.daemon_running ? "true" : "false");
+      write_json_string(json, status64.daemon_error_info);
+      fputs(",\n      \"modules\": ", json);
+      write_json_modules(json, &environment_information64);
+      fputs("\n    }", json);
+      comma = true;
     }
-
-    fprintf(json, "}\n");
-
-    if (!commit_status_file(json, json_tmp, "/data/adb/rezygisk/state.json")) return false;
-  } else {
-    if (remove("/data/adb/rezygisk/state.json") == -1) {
-      PLOGE("failed to remove state.json");
+    if (status32.supported) {
+      if (comma) fputs(",", json);
+      fputs("\n    \"32\": {\n      \"pid\": ", json);
+      fprintf(json, "%d,\n      \"running\": %s,\n      \"error\": ",
+              status32.daemon_pid,
+              status32.daemon_running ? "true" : "false");
+      write_json_string(json, status32.daemon_error_info);
+      fputs(",\n      \"modules\": ", json);
+      write_json_modules(json, &environment_information32);
+      fputs("\n    }", json);
     }
+    if (status64.supported || status32.supported) fputc('\n', json);
+    fputs("  },\n  \"zygote\": {", json);
+    if (status64.supported) {
+      fprintf(json, "\n    \"64\": %s", status64.zygote_injected ? "true" : "false");
+      if (status32.supported) fputc(',', json);
+      fputc('\n', json);
+    }
+    if (status32.supported) {
+      fprintf(json, "    \"32\": %s\n", status32.zygote_injected ? "true" : "false");
+    }
+    fputs("  }\n}\n", json);
+
+    if (!commit_status_file(json, json_tmp, "/data/adb/rezygisk/state.json"))
+      return false;
+  } else if (remove("/data/adb/rezygisk/state.json") == -1 && errno != ENOENT) {
+    PLOGE("failed to remove state.json");
   }
 
   LOGI("status updated: %s", status_text);
