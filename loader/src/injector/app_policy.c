@@ -70,6 +70,10 @@ bool rz_app_policy_load(int module_dir_fd, struct rz_app_policy *policy) {
   }
   close(fd);
   fd = -1;
+  if (memchr(buffer, '\0', used) != NULL) {
+    LOGW("App policy contains an embedded NUL; defaults to allow-all");
+    goto invalid;
+  }
   buffer[used] = '\0';
 
   bool mode_seen = false;
