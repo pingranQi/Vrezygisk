@@ -71,6 +71,7 @@ A port requires a protocol/version design first: both daemon and loader must agr
 - Extended host fixtures for shared, slave, unbindable, private and long-path mountinfo records.
 - The existing KSU/APatch CI matrix runs on every push to this staging branch.
 - Hardened `save_mns_fd()` handoff: the child now requires an explicit parent acknowledgement before exiting successfully; the parent validates the readiness byte, namespace-FD open, acknowledgement write and child exit status. Failure paths close any acquired namespace FD and reap the helper process.
+- Hardened `remote_call()` in the ptracer: validate arguments, require complete remote stack writes, check `PTRACE_CONT`, require the expected SIGSEGV stop, and verify the instruction pointer reached the requested return address before accepting the call result.
 
 The parser and cleanup guard are implemented. Device-level namespace propagation behavior remains to be verified on real kernels. Open-FD/child-zygote inspection is not implemented yet; it requires a lifecycle design that accounts for descriptors remaining valid after mount detachment.
 
