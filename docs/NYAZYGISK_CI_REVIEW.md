@@ -64,6 +64,15 @@ A port requires a protocol/version design first: both daemon and loader must agr
 5. Device matrix: Magisk (built-in Zygisk disabled), KernelSU, APatch; ordinary app, system_server, webview_zygote and app_zygote; cold boot and late-load where supported.
 6. Capture `logcat`, `dmesg`/AVC denials, `/proc/<pid>/mountinfo`, FD snapshots and process state around injection/unmount failure cases.
 
+## Implemented in this staging branch
+
+- Added parsing for mountinfo optional propagation fields: `shared:`, `master:`, and `unbindable`.
+- The clean-namespace cleanup path now skips a candidate mount if it is unexpectedly still marked `shared:` after the recursive-slave transition. This is a fail-closed guard; the existing `unshare(CLONE_NEWNS)` plus `mount(MS_REC | MS_SLAVE)` sequence remains the primary isolation mechanism.
+- Extended host fixtures for shared, slave, unbindable, private and long-path mountinfo records.
+- The existing KSU/APatch CI matrix runs on every push to this staging branch.
+
+The parser and cleanup guard are implemented. Device-level namespace propagation behavior remains to be verified on real kernels. Open-FD/child-zygote inspection is not implemented yet; it requires a lifecycle design that accounts for descriptors remaining valid after mount detachment.
+
 ## Non-goals for this staging branch
 
 - No blind cherry-pick of NyaZygisk's Rust/C++ implementation into this C codebase.
@@ -71,4 +80,4 @@ A port requires a protocol/version design first: both daemon and loader must agr
 - No default-on experimental anonymous-memory or custom-linker behavior.
 - No SELinux policy broadening without a demonstrated denial and a minimal rule.
 
-This document is an audit and port plan. Runtime behavior is unchanged by this commit.
+This document records the audit, staged implementation and remaining validation work.
