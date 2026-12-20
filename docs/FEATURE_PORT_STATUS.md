@@ -63,4 +63,4 @@ Remaining namespace validation:
 
 ## Build / device gate
 
-The GitHub API edit does not run the Android NDK build or device tests. Before enabling this namespace change in a release, build both supported flavors with the repository-pinned NDK and run on-device namespace/boot tests. Do not claim runtime validation from a successful GitHub commit alone.
+GitHub Actions run [#796](https://github.com/pingranQi/Vrezygisk/actions/runs/50557409374) completed successfully for both KSU and APatch build flavors using the repository-pinned Android NDK r30 LTS / API 25. This confirms compile and archive-layout checks for the branch snapshot tested by that run. The app-policy parser test binary was not executed by CI, and no device validation has been performed. Before release, run parser tests on-device and validate package identity, companion crash/restart, and Clean/Mounted namespace behavior on real Magisk, KSU, and APatch devices.
