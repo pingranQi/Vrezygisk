@@ -48,7 +48,7 @@ bool rz_app_policy_load(int module_dir_fd, struct rz_app_policy *policy) {
   int fd = openat(module_dir_fd, RZ_APP_POLICY_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (fd < 0) {
     if (errno == ENOENT) return true;
-    PLOGW("Cannot open %s; app policy defaults to allow-all", RZ_APP_POLICY_FILE);
+    LOGW("Cannot open %s; app policy defaults to allow-all (errno=%d)", RZ_APP_POLICY_FILE, errno);
     return false;
   }
 
@@ -58,7 +58,7 @@ bool rz_app_policy_load(int module_dir_fd, struct rz_app_policy *policy) {
   while (used < RZ_APP_POLICY_MAX_BYTES) {
     ssize_t n = read(fd, buffer + used, RZ_APP_POLICY_MAX_BYTES - used);
     if (n < 0 && errno == EINTR) continue;
-    if (n < 0) { PLOGW("Cannot read app policy"); goto invalid; }
+    if (n < 0) { LOGW("Cannot read app policy (errno=%d)", errno); goto invalid; }
     if (n == 0) break;
     used += (size_t)n;
   }
