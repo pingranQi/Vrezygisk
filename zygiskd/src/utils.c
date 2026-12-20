@@ -504,6 +504,9 @@ struct mountinfo {
   char *root;
   char *target;
   char *source;
+  bool shared;
+  bool master;
+  bool unbindable;
 };
 
 struct mountinfos {
@@ -547,7 +550,9 @@ bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mount
     char root[4096], target[4096], type[128], source[4096];
     unsigned int id = 0;
 
-    if (!mountinfo_split_line(line, &id, root, sizeof(root),
+    bool shared = false, master = false, unbindable = false;
+    if (!mountinfo_parse_propagation(line, &shared, &master, &unbindable) ||
+        !mountinfo_split_line(line, &id, root, sizeof(root),
                               target, sizeof(target), type, sizeof(type),
                               source, sizeof(source))) {
       LOGE("Malformed or oversized mountinfo entry; refusing partial cleanup");
@@ -559,7 +564,10 @@ bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mount
       .id = id,
       .root = strdup(root),
       .target = strdup(target),
-      .source = strdup(source)
+      .source = strdup(source),
+      .shared = shared,
+      .master = master,
+      .unbindable = unbindable
     };
     if (entry.root == NULL || entry.target == NULL || entry.source == NULL) {
       free(entry.root);
@@ -625,6 +633,17 @@ bool umount_root(struct root_impl impl) {
         mountinfo_path_at_or_under(mount->target, "/data/adb/modules") ||
         mountinfo_path_at_or_under(mount->root, "/adb/modules");
     if (!match_source && !match_module_path) continue;
+
+    /*
+     * The clean namespace is recursively switched to slave before cleanup.
+     * If a mount is still shared here, fail closed rather than detach a mount
+     * whose peer-group propagation state is unexpected.
+     */
+    if (mount->shared) {
+      LOGW("[%s] Skipping shared mount %s (mount id %u)",
+           source_name, mount->target, mount->id);
+      continue;
+    }
 
     struct mountinfo **grown = realloc(selected,
         (selected_count + 1u) * sizeof(*selected));
