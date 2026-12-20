@@ -1635,8 +1635,9 @@ static void rz_cleanup(struct zygisk_context *ctx) {
     plt_hook_list_count = 0;
   }
 
-  /* INFO: Strip out all API function pointers */
+  /* Free Zygote-copied policy allocations in this specialized child. */
   for (size_t i = 0; i < zygisk_module_length; i++) {
+    rz_app_policy_free(&zygisk_modules[i].app_policy);
     memset(&zygisk_modules[i], 0, sizeof(zygisk_modules[i]));
   }
 
