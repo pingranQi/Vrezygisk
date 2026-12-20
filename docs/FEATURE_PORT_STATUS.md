@@ -27,15 +27,16 @@ Implemented on this branch:
 - Each module can provide `rezygisk_apps.conf` in its module directory, read via the existing `GetModuleDir` dirfd API. No daemon protocol change is required.
 - Syntax: `mode=allow` or `mode=deny`, followed by exact package names. Blank lines and `#` comments are ignored.
 - Missing file defaults to allow-all for backward compatibility. Invalid, unreadable, embedded-NUL, over-16-KiB, or over-128-entry files reset to allow-all.
-- Policy is loaded once while modules are loaded in Zygote. App package identity uses the basename of `app_data_dir`, with `nice_name` minus the `:process` suffix as fallback.
+- Policy is loaded once while modules are loaded in Zygote. Package identity prefers the basename of `app_data_dir` only after confirming it is a directory and, for non-isolated apps, that its owner UID matches the specialize UID. Isolated services map to the owner UID of the validated app data directory. If unavailable, `nice_name` is used with the `:process` suffix removed.
 - Excluded apps skip that module's `zygisk_module_entry` and app pre/post callbacks, preventing module entry code from installing process-local hooks in excluded apps. Server-specialize callbacks remain unaffected.
 - The specialize decision is an exact string comparison over cached rules; it performs no file I/O, heap allocation, lock, or PackageManager query.
-- Added `loader/tests/app_policy_test.c` covering absent config, allow, deny, exact matching, unknown package identity, malformed entries, and empty allowlists. Test procedure: `docs/PER_MODULE_APP_POLICY.md`.
+- App post callbacks are now gated on successful entry into the pre-dispatch phase, preventing unmatched post callbacks after an early specialize validation failure.
+- Added `tests/host/test_app_policy.c` and wired it into `tests/host/run.sh`. Coverage includes missing config, allow/deny, exact matching, unknown package identity, malformed entries, empty allow/deny modes, embedded NUL, size limit, symlink and FIFO rejection. Test procedure: `sh tests/host/run.sh`.
 
 Review caveats:
-- Package basename is not validated against PackageManager or UID ownership; the code intentionally avoids framework queries in the Zygote hot path. Shared UID, secondary-user, isolated-process, and child-Zygote behavior still requires device validation.
+- Shared UID, secondary-user, isolated-process, and child-Zygote package resolution still requires device validation. The ownership check is intentionally performed without PackageManager calls.
 - Config changes require a Zygote restart.
-- The test source has been committed but has not been executed in this environment; NDK build and device validation remain outstanding.
+- Host parser tests and Android NDK builds are covered by the branch CI; real-device validation remains outstanding.
 
 ### DenyList Namespace (P1)
 
@@ -58,8 +59,8 @@ Remaining namespace validation:
 ## Commit status
 
 - `34771d30`: Clean namespace creation now checks `unshare` and establishes recursive-slave propagation before unmounting.
-- Companion Broker: existing implementation retained; request handoff acknowledgment race fixed; regression tests still required.
-- Per-module App policy: runtime parser, module-state integration, callback gating, and test source committed; compile and device tests remain outstanding.
+- Companion Broker: existing implementation retained; worker handoff is acknowledged only after thread creation/detach, and child wait now retries EINTR and rejects waitpid errors. Lifecycle regression tests remain required.
+- Per-module App policy: bounded parser, UID-validated package resolution, callback pairing, documentation, and host regression tests committed.
 
 ## Build / device gate
 
