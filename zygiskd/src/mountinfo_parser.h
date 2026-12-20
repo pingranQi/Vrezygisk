@@ -63,7 +63,8 @@ static inline bool mountinfo_parse_propagation(const char *line,
   char token[128];
   /* id, parent, major:minor, root, mountpoint, mount options */
   for (size_t i = 0; i < 6; ++i) {
-    if (!mountinfo_next_token(&p, token, sizeof(token))) return false;
+    /* Skip potentially long root/mountpoint tokens without a small buffer. */
+    if (!mountinfo_next_token(&p, NULL, 0)) return false;
   }
 
   *shared = false;
