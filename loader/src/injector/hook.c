@@ -1320,13 +1320,16 @@ static bool load_modules_only(void) {
 
 static void rz_run_modules_pre(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
+    /* Excluded apps must not execute module entry code or install process-local hooks. */
+    if (FLAG_GET(ctx, APP_SPECIALIZE) &&
+        !rz_app_policy_match(&zygisk_modules[i].app_policy, ctx->app_package)) continue;
+
     rz_module_call_on_load(&zygisk_modules[i], ctx->env);
 
-    if (FLAG_GET(ctx, APP_SPECIALIZE)) {
-      if (!rz_app_policy_match(&zygisk_modules[i].app_policy, ctx->app_package)) continue;
+    if (FLAG_GET(ctx, APP_SPECIALIZE))
       rz_module_call_pre_app_specialize(&zygisk_modules[i], ctx->args.app);
-    }
-    else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_pre_server_specialize(&zygisk_modules[i], ctx->args.server);
+    else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE))
+      rz_module_call_pre_server_specialize(&zygisk_modules[i], ctx->args.server);
   }
 }
 
