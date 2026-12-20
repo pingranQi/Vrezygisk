@@ -1383,7 +1383,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
         ctx->env, *ctx->args.app->app_data_dir, NULL);
     if (data_dir) {
       struct stat st;
-      if (stat(data_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
+      if (lstat(data_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
           (isolated_service || st.st_uid == uid)) {
         app_data_valid = true;
         if (isolated_service) {
@@ -1409,8 +1409,8 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
 
   /* Isolated UIDs must never be used for DenyList lookup when their app owner
    * cannot be verified; otherwise the isolated process could evade the rule. */
-  if (isolated_service && ctx->args.app->app_data_dir && !app_data_valid) {
-    LOGE("Cannot validate isolated service app data directory");
+  if (isolated_service && !app_data_valid) {
+    LOGE("Cannot validate isolated service app data directory; skipping process-flag lookup");
     return;
   }
 
