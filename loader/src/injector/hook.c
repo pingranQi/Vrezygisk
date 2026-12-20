@@ -1271,7 +1271,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1298,7 +1298,7 @@ static bool load_modules_only(void) {
       rz_app_policy_free(&zygisk_modules[zygisk_module_length].app_policy);
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1368,7 +1368,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, APP_SPECIALIZE);
 
   /* Prefer the app data directory basename; nice_name fallback drops :process. */
-  ctx->app_package[0] = '\\0';
+  ctx->app_package[0] = '\0';
   if (ctx->args.app->app_data_dir && *ctx->args.app->app_data_dir) {
     const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
     if (data_dir) {
@@ -1383,7 +1383,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
     size_t n = strcspn(ctx->process, ":");
     if (n > 0 && n < sizeof(ctx->app_package)) {
       memcpy(ctx->app_package, ctx->process, n);
-      ctx->app_package[n] = '\\0';
+      ctx->app_package[n] = '\0';
     }
   }
   LOGV("Resolved app policy package [%s]", ctx->app_package[0] ? ctx->app_package : "(unknown)");
