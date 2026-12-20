@@ -26,6 +26,7 @@
 #include "hiding.h"
 #include "misc.h"
 #include "module.h"
+#include "app_policy.h"
 
 #include "art_method.h"
 #include "cpp_strings.h"
@@ -75,6 +76,7 @@ struct zygisk_context {
   } args;
 
   const char *process;
+  char app_package[256];
 
   int pid;
   uint32_t flags;
@@ -1274,6 +1276,18 @@ static bool load_modules_only(void) {
     zygisk_modules[zygisk_module_length].dev = st.st_dev;
     zygisk_modules[zygisk_module_length].ino = st.st_ino;
 
+    /* Load policy once in Zygote; specialize hot paths perform only exact string compares. */
+    int module_dir_fd = rezygiskd_get_module_dir(zygisk_module_length);
+    if (module_dir_fd >= 0) {
+      if (!rz_app_policy_load(module_dir_fd, &zygisk_modules[zygisk_module_length].app_policy))
+        LOGW("Module [%s] app policy invalid; using allow-all", lib_path);
+      close(module_dir_fd);
+    } else {
+      LOGW("Module [%s] directory unavailable; app policy defaults to allow-all", lib_path);
+      memset(&zygisk_modules[zygisk_module_length].app_policy, 0,
+             sizeof(zygisk_modules[zygisk_module_length].app_policy));
+    }
+
     void *entry = csoloader_get_symbol(&zygisk_modules[zygisk_module_length].lib, "zygisk_module_entry");
     if (!entry) {
       LOGE("Failed to find entry point in module [%s]", lib_path);
@@ -1304,7 +1318,10 @@ static void rz_run_modules_pre(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
     rz_module_call_on_load(&zygisk_modules[i], ctx->env);
 
-    if (FLAG_GET(ctx, APP_SPECIALIZE)) rz_module_call_pre_app_specialize(&zygisk_modules[i], ctx->args.app);
+    if (FLAG_GET(ctx, APP_SPECIALIZE)) {
+      if (!rz_app_policy_match(&zygisk_modules[i].app_policy, ctx->app_package)) continue;
+      rz_module_call_pre_app_specialize(&zygisk_modules[i], ctx->args.app);
+    }
     else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_pre_server_specialize(&zygisk_modules[i], ctx->args.server);
   }
 }
@@ -1316,7 +1333,10 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
     struct rezygisk_module *m = &zygisk_modules[i];
 
-    if (FLAG_GET(ctx, APP_SPECIALIZE)) rz_module_call_post_app_specialize(m, ctx->args.app);
+    if (FLAG_GET(ctx, APP_SPECIALIZE)) {
+      if (rz_app_policy_match(&m->app_policy, ctx->app_package))
+        rz_module_call_post_app_specialize(m, ctx->args.app);
+    }
     else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_post_server_specialize(m, ctx->args.server);
 
     if (!m->unload) {
@@ -1342,6 +1362,27 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
 
 static void rz_app_specialize_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, APP_SPECIALIZE);
+
+  /* Prefer the app data directory basename; nice_name fallback drops :process. */
+  ctx->app_package[0] = '\\0';
+  if (ctx->args.app->app_data_dir && *ctx->args.app->app_data_dir) {
+    const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
+    if (data_dir) {
+      const char *base = strrchr(data_dir, '/');
+      base = base ? base + 1 : data_dir;
+      if (strlen(base) < sizeof(ctx->app_package))
+        snprintf(ctx->app_package, sizeof(ctx->app_package), "%s", base);
+      (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
+    }
+  }
+  if (!ctx->app_package[0] && ctx->process) {
+    size_t n = strcspn(ctx->process, ":");
+    if (n > 0 && n < sizeof(ctx->app_package)) {
+      memcpy(ctx->app_package, ctx->process, n);
+      ctx->app_package[n] = '\\0';
+    }
+  }
+  LOGV("Resolved app policy package [%s]", ctx->app_package[0] ? ctx->app_package : "(unknown)");
 
   /* INFO: Isolated services have different UIDs than the main apps. Because
               numerous root implementations base themselves in the UID of the
