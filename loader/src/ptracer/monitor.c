@@ -455,7 +455,7 @@ static bool should_stop_inject64(void) {
   return should_stop_inject(&restart_guard64, "64");
 }
 
-static bool should_stop_inject32(void) {
+bool should_stop_inject32(void) {
   return should_stop_inject(&restart_guard32, "32");
 }
 
