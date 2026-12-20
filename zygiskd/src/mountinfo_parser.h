@@ -45,6 +45,45 @@ static inline bool mountinfo_next_token(const char **cursor, char *out, size_t c
   return true;
 }
 
+/*
+ * Parse optional mountinfo fields (field 7 through " - ").
+ * A remaining shared: tag means detach can propagate to peer mounts.
+ */
+static inline bool mountinfo_parse_propagation(const char *line,
+                                                bool *shared,
+                                                bool *master,
+                                                bool *unbindable) {
+  if (line == NULL || shared == NULL || master == NULL || unbindable == NULL)
+    return false;
+
+  const char *separator = strstr(line, " - ");
+  if (separator == NULL) return false;
+
+  const char *p = line;
+  char token[128];
+  /* id, parent, major:minor, root, mountpoint, mount options */
+  for (size_t i = 0; i < 6; ++i) {
+    /* Skip potentially long root/mountpoint tokens without a small buffer. */
+    if (!mountinfo_next_token(&p, NULL, 0)) return false;
+  }
+
+  *shared = false;
+  *master = false;
+  *unbindable = false;
+
+  while (p < separator) {
+    if (!mountinfo_next_token(&p, token, sizeof(token))) break;
+    if (p > separator) return false;
+    if (strncmp(token, "shared:", sizeof("shared:") - 1) == 0)
+      *shared = true;
+    else if (strncmp(token, "master:", sizeof("master:") - 1) == 0)
+      *master = true;
+    else if (strcmp(token, "unbindable") == 0)
+      *unbindable = true;
+  }
+  return true;
+}
+
 /* Parse: id parent major:minor root target options ... - fstype source superopts. */
 static inline bool mountinfo_split_line(char *line, unsigned int *id,
                                         char *root, size_t root_cap,
@@ -70,7 +109,6 @@ static inline bool mountinfo_split_line(char *line, unsigned int *id,
   }
   if (*p != ' ' && *p != '\t') return false;
 
-  /* Skip parent ID and major:minor; retain only fields used by root cleanup. */
   if (!mountinfo_next_token(&p, NULL, 0) ||
       !mountinfo_next_token(&p, NULL, 0) ||
       !mountinfo_next_token(&p, root, root_cap) ||
