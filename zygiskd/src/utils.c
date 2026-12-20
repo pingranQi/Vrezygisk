@@ -685,139 +685,166 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
   int sockets[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == -1) {
     LOGE("socketpair: %s", strerror(errno));
-
     return -1;
   }
 
   int socket_parent = sockets[0];
   int socket_child = sockets[1];
-
   pid_t fork_pid = fork();
   if (fork_pid < 0) {
     LOGE("fork: %s", strerror(errno));
-
     close(socket_parent);
     close(socket_child);
-
     return -1;
   }
 
   if (fork_pid == 0) {
     close(socket_parent);
+    int child_status = 1;
 
-    if (switch_mount_namespace(pid) == false) {
+    if (!switch_mount_namespace(pid)) {
       LOGE("Failed to switch mount namespace");
-
-      if (write_uint8_t(socket_child, 0) == -1)
-        LOGE("Failed to write to socket_child: %s", strerror(errno));
-
-      goto finalize_mns_fork;
+      goto child_report_failure;
     }
 
     if (mns_state == Clean) {
       /*
        * A private copy alone is not enough: inherited shared mounts can
        * propagate detach operations back into the source namespace.
-       * Convert the new namespace to recursive-slave before touching mounts.
        */
       if (unshare(CLONE_NEWNS) == -1) {
         LOGE("unshare(CLONE_NEWNS): %s", strerror(errno));
-
-        if (write_uint8_t(socket_child, 0) == -1)
-          LOGE("Failed to write to socket_child: %s", strerror(errno));
-
-        goto finalize_mns_fork;
+        goto child_report_failure;
       }
 
       if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == -1) {
         LOGE("mount(MS_REC | MS_SLAVE): %s", strerror(errno));
-
-        if (write_uint8_t(socket_child, 0) == -1)
-          LOGE("Failed to write to socket_child: %s", strerror(errno));
-
-        goto finalize_mns_fork;
+        goto child_report_failure;
       }
 
       if (!umount_root(impl)) {
         LOGE("Failed to umount root");
-
-        if (write_uint8_t(socket_child, 0) == -1)
-          LOGE("Failed to write to socket_child: %s", strerror(errno));
-
-        goto finalize_mns_fork;
+        goto child_report_failure;
       }
     }
 
-    if (write_uint8_t(socket_child, 1) == -1) {
-      LOGE("Failed to write to socket_child: %s", strerror(errno));
-
-      close(socket_child);
-
-      _exit(1);
+    {
+      uint8_t ready = 1;
+      ssize_t written;
+      do {
+        written = write(socket_child, &ready, sizeof(ready));
+      } while (written == -1 && errno == EINTR);
+      if (written != (ssize_t)sizeof(ready)) {
+        LOGE("Failed to publish namespace readiness: %s",
+             written < 0 ? strerror(errno) : "short write");
+        goto child_finalize;
+      }
     }
 
-    uint8_t has_opened = 0;
-    if (read_uint8_t(socket_child, &has_opened) == -1)
-      LOGE("Failed to read from socket_child: %s", strerror(errno));
+    {
+      uint8_t opened = 0;
+      ssize_t received;
+      do {
+        received = read(socket_child, &opened, sizeof(opened));
+      } while (received == -1 && errno == EINTR);
+      if (received != (ssize_t)sizeof(opened) || opened != 1) {
+        LOGE("Parent did not acknowledge namespace FD acquisition");
+        goto child_finalize;
+      }
+    }
 
-    finalize_mns_fork:
-      close(socket_child);
+    child_status = 0;
+    goto child_finalize;
 
-      _exit(0);
+child_report_failure:
+    {
+      uint8_t failed = 0;
+      ssize_t written;
+      do {
+        written = write(socket_child, &failed, sizeof(failed));
+      } while (written == -1 && errno == EINTR);
+      if (written != (ssize_t)sizeof(failed))
+        LOGE("Failed to report namespace setup failure: %s",
+             written < 0 ? strerror(errno) : "short write");
+    }
+
+child_finalize:
+    close(socket_child);
+    _exit(child_status);
   }
 
   close(socket_child);
+  socket_child = -1;
 
+  int ns_fd = -1;
+  bool parent_ok = false;
   uint8_t has_succeeded = 0;
-  if (read_uint8_t(socket_parent, &has_succeeded) == -1) {
-    LOGE("Failed to read from socket_parent: %s", strerror(errno));
+  ssize_t received;
+  do {
+    received = read(socket_parent, &has_succeeded, sizeof(has_succeeded));
+  } while (received == -1 && errno == EINTR);
 
-    close(socket_parent);
-
-    return -1;
+  if (received != (ssize_t)sizeof(has_succeeded) || has_succeeded != 1) {
+    LOGE("Namespace setup handshake failed: %s",
+         received < 0 ? strerror(errno) :
+         (received == 0 ? "child closed handshake socket" : "invalid response"));
+    goto parent_cleanup;
   }
 
-  if (!has_succeeded) {
-    LOGE("Failed to umount root");
+  {
+    char ns_path[PATH_MAX];
+    int path_len = snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/mnt", fork_pid);
+    if (path_len < 0 || (size_t)path_len >= sizeof(ns_path)) {
+      LOGE("Mount namespace path is too long");
+      goto parent_cleanup;
+    }
 
-    close(socket_parent);
-
-    return -1;
+    ns_fd = open(ns_path, O_RDONLY | O_CLOEXEC);
+    if (ns_fd == -1) {
+      LOGE("open %s: %s", ns_path, strerror(errno));
+      goto parent_cleanup;
+    }
   }
 
-  char ns_path[PATH_MAX];
-  snprintf(ns_path, PATH_MAX, "/proc/%d/ns/mnt", fork_pid);
-
-  int ns_fd = open(ns_path, O_RDONLY);
-  if (ns_fd == -1) {
-    LOGE("open: %s", strerror(errno));
-
-    close(socket_parent);
-
-    return -1;
+  {
+    uint8_t opened = 1;
+    ssize_t written;
+    do {
+      written = write(socket_parent, &opened, sizeof(opened));
+    } while (written == -1 && errno == EINTR);
+    if (written != (ssize_t)sizeof(opened)) {
+      LOGE("Failed to acknowledge namespace FD acquisition: %s",
+           written < 0 ? strerror(errno) : "short write");
+      goto parent_cleanup;
+    }
   }
 
-  uint8_t opened_signal = 1;
-  if (write_uint8_t(socket_parent, opened_signal) == -1) {
-    LOGE("Failed to write to socket_parent: %s", strerror(errno));
+  parent_ok = true;
 
-    close(ns_fd);
-    close(socket_parent);
-
-    return -1;
-  }
-
+parent_cleanup:
   if (close(socket_parent) == -1) {
-    LOGE("Failed to close socket_parent: %s", strerror(errno));
-
-    close(ns_fd);
-
-    return -1;
+    LOGE("close(namespace handshake socket): %s", strerror(errno));
+    parent_ok = false;
   }
 
-  if (waitpid(fork_pid, NULL, 0) == -1) {
-    LOGE("waitpid: %s", strerror(errno));
+  {
+    int status = 0;
+    pid_t waited;
+    do {
+      waited = waitpid(fork_pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
 
+    if (waited != fork_pid) {
+      LOGE("waitpid(%d): %s", fork_pid, strerror(errno));
+      parent_ok = false;
+    } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      LOGE("Namespace helper exited abnormally (status=0x%x)", status);
+      parent_ok = false;
+    }
+  }
+
+  if (!parent_ok) {
+    if (ns_fd >= 0) close(ns_fd);
     return -1;
   }
 
