@@ -21,7 +21,7 @@
 #include "monitor.h"
 #include "monitor_event_loop.h"
 #include "monitor_state.h"
-#include "zygote_targets.h"
+#include "zygote_targets.h"\n#include "zygote_restart_guard.h"
 
 #define SOCKET_NAME "init_monitor"
 
@@ -434,29 +434,30 @@ void rezygiskd_listener_stop() {
 }
 
 #define MAX_RETRY_COUNT 5
+#define ZYGOTE_RESTART_WINDOW_SECONDS 30
 
-#define CREATE_ZYGOTE_START_COUNTER(abi)             \
-  struct timespec last_zygote##abi = {               \
-    .tv_sec = 0,                                     \
-    .tv_nsec = 0                                     \
-  };                                                 \
-                                                     \
-  int count_zygote ## abi = 0;                       \
-  bool should_stop_inject ## abi() {                 \
-    struct timespec now = {};                        \
-    clock_gettime(CLOCK_MONOTONIC, &now);            \
-    if (now.tv_sec - last_zygote ## abi.tv_sec < 30) \
-      count_zygote ## abi++;                         \
-    else                                             \
-      count_zygote ## abi = 0;                       \
-                                                     \
-    last_zygote##abi = now;                          \
-                                                     \
-    return count_zygote##abi >= MAX_RETRY_COUNT;     \
+static struct zygote_restart_guard restart_guard64;
+static struct zygote_restart_guard restart_guard32;
+
+static bool should_stop_inject(struct zygote_restart_guard *guard, const char *abi) {
+  struct timespec now = {0};
+  if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
+    PLOGE("clock_gettime(CLOCK_MONOTONIC) for %s-bit Zygote restart guard", abi);
+    return false;
   }
 
-CREATE_ZYGOTE_START_COUNTER(64)
-CREATE_ZYGOTE_START_COUNTER(32)
+  return zygote_restart_guard_record(guard, now,
+                                     ZYGOTE_RESTART_WINDOW_SECONDS,
+                                     MAX_RETRY_COUNT);
+}
+
+static bool should_stop_inject64(void) {
+  return should_stop_inject(&restart_guard64, "64");
+}
+
+static bool should_stop_inject32(void) {
+  return should_stop_inject(&restart_guard32, "32");
+}
 
 static bool ensure_daemon_created(bool is_64bit) {
   struct rezygiskd_status *status = is_64bit ? &status64 : &status32;
