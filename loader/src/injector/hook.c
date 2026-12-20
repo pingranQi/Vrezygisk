@@ -1247,6 +1247,9 @@ static bool load_modules_only(void) {
   }
 
   for (size_t i = 0; i < ms.modules_count; i++) {
+    /* Daemon entries compact after failures; loaded index remains authoritative. */
+    struct rezygisk_module *current = &zygisk_modules[zygisk_module_length];
+    memset(current, 0, sizeof(*current));
     const char *lib_path = ms.modules[i];
 
     if (!csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path)) {
@@ -1257,7 +1260,7 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1292,6 +1295,7 @@ static bool load_modules_only(void) {
     if (!entry) {
       LOGE("Failed to find entry point in module [%s]", lib_path);
 
+      rz_app_policy_free(&zygisk_modules[zygisk_module_length].app_policy);
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
       rezygiskd_remove_module(i);
