@@ -622,7 +622,7 @@ void zygiskd_start(char *restrict argv[]) {
         if (module->companion >= 0) {
           LOGI(" - Sending companion fd socket of module \"%s\"", module->name);
 
-          if (write_fd(module->companion, client_fd) == -1) {
+          if (write_fd(module->companion, client_fd) != 1) {
             LOGE(" - Failed to send companion fd socket of module \"%s\"", module->name);
 
             ret = write_uint8_t(client_fd, 0);
