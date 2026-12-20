@@ -1155,6 +1155,9 @@ void init_monitor() {
 
   if (!claim_init_tracer()) exit(1);
 
+  /* Publish monitor health immediately; daemon metadata arrives asynchronously. */
+  (void)update_status(NULL);
+
   /* On normal boot this is a no-op. In KernelSU late-load it refreshes the
    * pre-existing zygote after init tracing is active. */
   respawn_stale_zygote();
