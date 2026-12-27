@@ -97,26 +97,27 @@ void set_socket_create_context(const char *restrict context) {
 }
 
 static bool get_current_attr(char *restrict output, size_t size) {
-  FILE *current = fopen("/proc/self/attr/current", "r");
-  if (current == NULL) {
-    LOGE("fopen: %s", strerror(errno));
-
+  if (output == NULL || size < 2) {
+    errno = EINVAL;
     return false;
   }
 
-  size_t ret = fread(output, 1, size, current);
-  if (ferror(current)) {
-    LOGE("fread: %s", strerror(errno));
+  FILE *current = fopen("/proc/self/attr/current", "r");
+  if (current == NULL) {
+    LOGE("fopen: %s", strerror(errno));
+    return false;
+  }
 
-    fclose(current);
-
+  /* Leave one byte for NUL even when the procfs record fills the buffer. */
+  size_t ret = fread(output, 1, size - 1, current);
+  bool read_error = ferror(current) != 0;
+  bool close_error = fclose(current) != 0;
+  if (read_error || close_error) {
+    LOGE("Failed reading /proc/self/attr/current: %s", strerror(errno));
     return false;
   }
 
   output[ret] = '\0';
-
-  fclose(current);
-
   return true;
 }
 
