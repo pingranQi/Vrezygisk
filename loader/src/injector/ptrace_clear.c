@@ -1,7 +1,8 @@
-#include <stdio.h>
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 
 #include <fcntl.h>
@@ -28,9 +29,12 @@ static bool seccomp_filters_visible() {
   while (fgets(line, sizeof(line), status_file)) {
     if (strncmp(line, "Seccomp_filters:", strlen("Seccomp_filters:")) != 0) continue;
 
+    const char *val = line + strlen("Seccomp_filters:");
+    while (*val == ' ' || *val == '\t') val++;
+    bool visible = strtoul(val, NULL, 10) > 0;
     fclose(status_file);
 
-    return true;
+    return visible;
   }
 
   fclose(status_file);

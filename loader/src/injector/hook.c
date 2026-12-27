@@ -200,6 +200,8 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
 
   close(updated_ns);
 
+  if (mns_state == Clean) scrub_bionic_mntbuf();
+
   return true;
 }
 
@@ -1472,8 +1474,10 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
            Knowing this, we update the mns before execution, so that they can still
              make changes to mounts in DenyListed processes without being reverted.
   */
+  bool is_webview_zygote = (uid == 1053) ||
+      (ctx->process != NULL && strcmp(ctx->process, "webview_zygote") == 0);
   bool in_denylist = (ctx->info_flags & PROCESS_ON_DENYLIST) == PROCESS_ON_DENYLIST;
-  if (in_denylist) {
+  if (in_denylist || is_webview_zygote) {
     FLAG_SET(ctx, DO_REVERT_UNMOUNT);
     update_mnt_ns(Clean, false);
   }

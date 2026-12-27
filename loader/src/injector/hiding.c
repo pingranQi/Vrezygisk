@@ -285,8 +285,7 @@ static int get_hide_memfd(void) {
   if (hide_memfd != -1) return hide_memfd;
   if (hide_memfd_refused || hide_memfd_sealed) return -1;
 
-  int fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME,
-                        MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC);
+  int fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME, MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC);
   if (fd == -1 && errno == EINVAL)
     fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME, MFD_CLOEXEC | MFD_ALLOW_SEALING);
   if (fd == -1 && errno == EINVAL)
@@ -471,8 +470,9 @@ bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
   free_hide_state(&state);
 
   if (hide_memfd != -1) {
-    (void)fcntl(hide_memfd, F_ADD_SEALS,
-                F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
+    int seals = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE;
+    if (fcntl(hide_memfd, F_ADD_SEALS, seals) == -1 && errno != EINVAL && errno != EPERM)
+      PLOGE("anonymous memory: seal backing memfd");
     close(hide_memfd);
     hide_memfd = -1;
     hide_memfd_sealed = true;
@@ -482,4 +482,55 @@ bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
   module_maps_were_hidden = true;
   LOGI("anonymous memory: hid %zu/%zu private module mapping(s)", hidden, total);
   return complete;
+}
+
+/*
+ * Best-effort Bionic mntbuf scrub (reference: VexZygisk / NyaZygisk).
+ * After switching to CleanNs, Zygote's forked child may retain stale mountinfo
+ * lines inside anonymous rw mappings labeled "[anon:bionic_alloc_small_objects]"
+ * or "[anon:libc_malloc]" / static buffers. Scrubbing exact root-mount markers
+ * avoids leaving stale mount strings readable in memory without altering layout.
+ */
+void scrub_bionic_mntbuf(void) {
+  FILE *maps = fopen("/proc/self/maps", "r");
+  if (maps == NULL) return;
+
+  static const char *const needles[] = {
+    "/data/adb/modules",
+    "/data/adb/rezygisk",
+    NULL
+  };
+
+  char line[512];
+  size_t scrubbed = 0;
+  while (fgets(line, sizeof(line), maps) != NULL) {
+    uintptr_t start = 0, end = 0;
+    char perms[5] = { 0 };
+    int path_off = 0;
+    if (sscanf(line, "%" PRIxPTR "-%" PRIxPTR " %4s %*x %*x:%*x %*u %n",
+               &start, &end, perms, &path_off) != 3)
+      continue;
+    if (perms[0] != 'r' || perms[1] != 'w' || perms[3] != 'p') continue;
+    if (end <= start || (end - start) > (4U * 1024U * 1024U)) continue;
+
+    const char *label = line + path_off;
+    if (strstr(label, "bionic") == NULL && strstr(label, "mntbuf") == NULL)
+      continue;
+
+    uint8_t *buf = (uint8_t *)start;
+    size_t len = (size_t)(end - start);
+    for (size_t k = 0; needles[k] != NULL; ++k) {
+      size_t nlen = strlen(needles[k]);
+      for (size_t off = 0; off + nlen <= len; ++off) {
+        if (memcmp(buf + off, needles[k], nlen) == 0) {
+          memset(buf + off, 0, nlen);
+          scrubbed++;
+        }
+      }
+    }
+  }
+
+  fclose(maps);
+  if (scrubbed > 0)
+    LOGD("mntbuf scrub: cleared %zu stale mount marker(s)", scrubbed);
 }
