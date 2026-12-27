@@ -5,7 +5,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <linux/limits.h>
@@ -44,6 +47,107 @@ struct rzd_info_payload {
 #define PATH_CP_NAME TMP_PATH "/cp64.sock"
 #define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
 #define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
+#define MODULE_MEMFD_NAME "jit-cache"
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SEAL
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#endif
+
+static bool copy_fd_contents(int src_fd, int dst_fd, off_t file_size) {
+  off_t offset = 0;
+  while (offset < file_size) {
+    size_t remaining = (size_t)(file_size - offset);
+    ssize_t sent = sendfile(dst_fd, src_fd, &offset, remaining);
+    if (sent < 0) {
+      if (errno == EINTR) continue;
+      if (errno == EINVAL || errno == ENOSYS) {
+        if (lseek(src_fd, offset, SEEK_SET) == -1) return false;
+        char buf[16384];
+        while (offset < file_size) {
+          size_t chunk = (size_t)(file_size - offset);
+          if (chunk > sizeof(buf)) chunk = sizeof(buf);
+          ssize_t nread;
+          do {
+            nread = read(src_fd, buf, chunk);
+          } while (nread == -1 && errno == EINTR);
+          if (nread <= 0) return false;
+          ssize_t written = 0;
+          while (written < nread) {
+            ssize_t nwrite = write(dst_fd, buf + written, (size_t)(nread - written));
+            if (nwrite < 0) {
+              if (errno == EINTR) continue;
+              return false;
+            }
+            if (nwrite == 0) return false;
+            written += nwrite;
+          }
+          offset += nread;
+        }
+        return true;
+      }
+      return false;
+    }
+    if (sent == 0) return false;
+  }
+  return true;
+}
+
+/*
+ * Stage module shared libraries into a sealed read-only memfd so no raw
+ * /data/adb/modules/... file descriptor is handed to Zygote or companions.
+ * Falls back to the opened regular-file fd only if memfd_create is unavailable
+ * (e.g., kernels older than 3.17).
+ */
+static int stage_module_memfd(const char *restrict so_path, const char *restrict name) {
+  int src_fd = open(so_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (src_fd == -1) return -1;
+
+  struct stat st;
+  if (fstat(src_fd, &st) == -1 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+    LOGE("Module \"%s\" library is not a non-empty regular file", name);
+    close(src_fd);
+    return -1;
+  }
+
+  int mfd = (int)syscall(__NR_memfd_create, MODULE_MEMFD_NAME, MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  if (mfd == -1 && errno == ENOSYS) return src_fd;
+  if (mfd == -1 && errno == EINVAL)
+    mfd = (int)syscall(__NR_memfd_create, MODULE_MEMFD_NAME, MFD_CLOEXEC);
+  if (mfd == -1) {
+    LOGW("memfd_create unavailable for \"%s\" (%s); falling back to file fd",
+         name, strerror(errno));
+    return src_fd;
+  }
+
+  if (ftruncate(mfd, st.st_size) == -1 ||
+      !copy_fd_contents(src_fd, mfd, st.st_size) ||
+      lseek(mfd, 0, SEEK_SET) == -1) {
+    LOGW("Failed staging \"%s\" into memfd (%s); falling back to file fd",
+         name, strerror(errno));
+    close(mfd);
+    if (lseek(src_fd, 0, SEEK_SET) == -1) {
+      close(src_fd);
+      return -1;
+    }
+    return src_fd;
+  }
+
+  (void)fcntl(mfd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
+  close(src_fd);
+  return mfd;
+}
 
 #ifdef __aarch64__
   #define ARCH_STR "arm64-v8a"
@@ -88,7 +192,7 @@ static void load_modules(struct Context *restrict context) {
 
     if (access(disabled, F_OK) == 0) continue;
 
-    int lib_fd = open(so_path, O_RDONLY | O_CLOEXEC);
+    int lib_fd = stage_module_memfd(so_path, name);
     if (lib_fd == -1) {
       LOGE("Failed loading module \"%s\"", name);
 
@@ -144,42 +248,6 @@ static void load_modules(struct Context *restrict context) {
   }
 
   closedir(dir);
-
-  /*
-   * Load the built-in Treat Wheel plugin last. Its namespace policy must run
-   * after third-party module callbacks to retain deterministic precedence.
-   */
-  char internal_so_path[PATH_MAX];
-  snprintf(internal_so_path, sizeof(internal_so_path),
-           PATH_MODULES_DIR "/rezygisk/zygisk/" ARCH_STR ".so");
-  if (access(internal_so_path, R_OK) == 0) {
-    int lib_fd = open(internal_so_path, O_RDONLY | O_CLOEXEC);
-    if (lib_fd == -1) {
-      LOGE("Failed opening built-in Treat Wheel plugin: %s", strerror(errno));
-    } else {
-      struct Module *tmp_modules =
-          realloc(context->modules, (context->len + 1) * sizeof(struct Module));
-      if (tmp_modules == NULL) {
-        LOGE("Failed allocating module slot for built-in Treat Wheel");
-        close(lib_fd);
-      } else {
-        context->modules = tmp_modules;
-        char *internal_name = strdup("rezygisk");
-        if (internal_name == NULL) {
-          LOGE("Failed allocating built-in Treat Wheel module name");
-          close(lib_fd);
-        } else {
-          context->modules[context->len] = (struct Module) {
-            .name = internal_name,
-            .lib_fd = lib_fd,
-            .companion = -1
-          };
-          context->len++;
-          LOGI("Loaded built-in Treat Wheel plugin");
-        }
-      }
-    }
-  }
 }
 
 static void free_modules(struct Context *restrict context) {

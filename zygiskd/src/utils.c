@@ -88,6 +88,8 @@ void set_socket_create_context(const char *restrict context) {
     if (fwrite(context, 1, strlen(context), sockcreate) != strlen(context)) {
       LOGE("Failed to write to tid sockcreate with %d: %s", errno, strerror(errno));
 
+      fclose(sockcreate);
+
       return;
     }
 
@@ -127,6 +129,12 @@ void unix_datagram_sendto(const char *restrict path, const void *restrict buf, s
   }
 
   set_socket_create_context(current_attr);
+
+  if (strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+    LOGE("unix datagram path is too long: %s", path);
+    set_socket_create_context("u:r:zygote:s0");
+    return;
+  }
 
   struct sockaddr_un addr = {
     .sun_family = AF_UNIX
@@ -182,6 +190,12 @@ int unix_listener_from_path(const char *restrict path) {
   if (socket_fd == -1) {
     LOGE("socket: %s", strerror(errno));
 
+    return -1;
+  }
+
+  if (strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+    LOGE("unix listener path is too long: %s", path);
+    close(socket_fd);
     return -1;
   }
 
@@ -401,12 +415,22 @@ bool exec_command(char *restrict buf, size_t len, const char *restrict file, con
   } else {
     close(link[1]);
 
-    ssize_t nbytes = read(link[0], buf, len);
-    if (nbytes > 0) buf[nbytes - 1] = '\0';
-    /* INFO: If something went wrong, at least we must ensure it is NULL-terminated */
-    else buf[0] = '\0';
+    if (len > 0) {
+      ssize_t nbytes;
+      do {
+        nbytes = read(link[0], buf, len - 1);
+      } while (nbytes == -1 && errno == EINTR);
+      if (nbytes > 0) {
+        while (nbytes > 0 && (buf[nbytes - 1] == '\n' || buf[nbytes - 1] == '\r'))
+          nbytes--;
+        buf[nbytes] = '\0';
+      } else {
+        buf[0] = '\0';
+      }
+    }
 
-    wait(NULL);
+    int status = 0;
+    while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
 
     close(link[0]);
   }
