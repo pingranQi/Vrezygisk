@@ -41,7 +41,12 @@ enum mount_namespace_state {
   Mounted
 };
 
-#define TMP_PATH "/data/adb/rezygisk"
+#include "ipc_names.h"
+
+#define TMP_PATH RZ_RUNTIME_DIR
+#define LEGACY_TMP_PATH "/data/adb/rezygisk"
+#define RZ_CP_TOKEN_FILE ".ipc_cp"
+#define RZ_MON_TOKEN_FILE ".ipc_mon"
 
 static inline const char *rezygiskd_get_path() {
   return TMP_PATH;
