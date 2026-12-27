@@ -58,7 +58,7 @@
 - `loader/src/common/daemon.c`: 校验 daemon 返回的 module ID，仅允许安全目录名字符并限制长度；通过模块根目录 FD + `openat(O_NOFOLLOW)` 逐级打开，`fstat` 验证 `module.prop` 是普通文件。
 - `zygiskd/src/zygiskd.c`: 接受客户端后校验 `SO_PEERCRED`（有效 PID、UID 0）；客户端 EOF/读取错误仅关闭当前连接并继续服务，拒绝未知 action。
 - `loader/src/injector/hook.c`: 增加全局上下文生命周期锁；API 调用在锁内获取/使用上下文，清理先等待在途 API 结束再清空 `g_ctx`；`pthread_atfork` prepare/parent/child 处理保证 fork 两侧锁状态有效；v4 PLT 注册列表与提交/释放使用同一锁串行化，module ID 解码前做边界检查。
-- `loader/src/ptracer/remote_csoloader.c`: 构造函数调用前验证 DT_INIT/DT_INIT_ARRAY 地址均落在本次映射范围内；拒绝超限/不对齐的 init array；构造函数读失败或执行 fault 时中止加载、恢复寄存器并释放远端映射。
+- `loader/src/ptracer/remote_csoloader.c`: 构造函数调用前验证 DT_INIT/DT_INIT_ARRAY 地址均落在本次映射范围内；拒绝超限/不对齐的 init array；构造函数读失败或执行 fault 时中止加载、恢复寄存器并释放远端映射；统一在加载函数的全部 22 个失败返回点恢复入口寄存器。
 - `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。
 - 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。
 
