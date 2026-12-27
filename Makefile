@@ -99,6 +99,7 @@ $(MODULE_DONE): $(LOADER_DONE) $(ZYGISKD_DONE) $(MODULE_INPUTS)
 	@cp $(OBJ_DIR)/zygiskd/arm64-v8a/zygiskd $(MODULE_OUT)/bin/arm64-v8a/zygiskd
 	@cp $(OBJ_DIR)/loader/arm64-v8a/stripped/libzygisk.so $(MODULE_OUT)/lib/arm64-v8a/libzygisk.so
 	@cp $(OBJ_DIR)/loader/arm64-v8a/stripped/libzygisk_ptrace.so $(MODULE_OUT)/lib/arm64-v8a/libzygisk_ptrace.so
+	@cp $(OBJ_DIR)/loader/arm64-v8a/stripped/libsys_bridge.so $(MODULE_OUT)/lib/arm64-v8a/libsys_bridge.so
 	@if [ -f module/private_key ] && [ -f module/public_key ]; then \
 		python3 scripts/sign.py $(MODULE_OUT) module/private_key module/public_key; \
 	else \
