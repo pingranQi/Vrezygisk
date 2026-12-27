@@ -7,7 +7,7 @@
 - [x] `zygiskd/src/root_impl/magisk.c`: Magisk `--sqlite` CLI 不提供绑定参数接口；改用严格长度校验、单引号双写的 SQL 字符串字面量及 `substr()` 前缀比较，消除 LIKE 通配符歧义并检查 `snprintf` 截断。
 - [x] `loader/src/common/daemon.c`: 校验 IPC 的 `module_name`，拒绝空值、路径分隔符及 `..`；使用 `openat`、`O_NOFOLLOW` 和 `fstat` 安全打开普通文件 `module.prop`。
 - [x] `loader/src/ptracer/remote_csoloader.c`: 限制 `DT_STRSZ` 与 `DT_SYMENT`；验证动态符号字符串终止符、PT_LOAD 区间溢出；REL/RELA 重定位写入前验证目标地址及完整写入宽度。
-- [ ] `loader/src/injector/hook.c`: 将容量检查、`g_ctx` 生命周期与 v4 API 操作纳入一致的同步保护，避免 UAF/越界。
+- [x] `loader/src/injector/hook.c`: 使用进程级 `g_ctx_lock` 串行化 API 入口与上下文销毁；保护 v4 hook 注册/提交、FD 豁免及其余公开 API，校验注册 module ID，并在注册数组写入前做容量与分配检查。
 - [x] `zygiskd/src/zygiskd.c`: 客户端读失败仅关闭当前连接；accept 后校验 `SO_PEERCRED`，仅允许 root UID 且 PID 有效的客户端访问守护进程 IPC。
 - [x] `zygiskd/src/utils.c`: 修复 `get_current_attr` 终止符越界；`read_string` 拒绝零容量并保证 NUL 终止。
 - [x] `loader/src/ptracer/main.c`: `ctl` 校验参数数量；严格解析 PID/选项；零初始化 `rezygisk_info` 并检查模块数组后再访问/释放。
@@ -51,7 +51,8 @@
 
 ## 实施记录\n\n- `loader/src/ptracer/main.c`: 严格校验 CLI 参数与十进制 PID；避免缺少 `ctl` 子命令时越界读取；`info` 结构零初始化。\n- `zygiskd/src/utils.c`: 为标量及字符串 IPC 字段处理短读/短写和 `EINTR`；拒绝无效缓冲区与超长字符串；始终写入 NUL；修复 SELinux 属性缓冲区终止符越界。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；使用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- `loader/src/ptracer/remote_csoloader.c`: 将 `DT_STRSZ` 限制为 16 MiB，验证 `DT_SYMENT`、动态符号名称 NUL 终止、PT_LOAD 地址范围及 REL/RELA 目标写入宽度；尚未完成完整 ELF 文件区间、GNU hash 遍历和构造函数故障处理审计。
 - `loader/src/common/daemon.c`: 校验 daemon 返回的 module ID，仅允许安全目录名字符并限制长度；通过模块根目录 FD + `openat(O_NOFOLLOW)` 逐级打开，`fstat` 验证 `module.prop` 是普通文件。
-- `zygiskd/src/zygiskd.c`: 接受客户端后校验 `SO_PEERCRED`（有效 PID、UID 0）；客户端 EOF/读取错误仅关闭当前连接并继续服务，拒绝未知 action。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。\n\n## 回归验收
+- `zygiskd/src/zygiskd.c`: 接受客户端后校验 `SO_PEERCRED`（有效 PID、UID 0）；客户端 EOF/读取错误仅关闭当前连接并继续服务，拒绝未知 action。
+- `loader/src/injector/hook.c`: 增加全局上下文生命周期锁；API 调用在锁内获取/使用上下文，清理先等待在途 API 结束再清空 `g_ctx`；v4 PLT 注册列表与提交/释放使用同一锁串行化，module ID 解码前做边界检查。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。\n\n## 回归验收
 
 - [ ] 每个修复提交至少包含针对性 host 测试或可重复的验证步骤。
 - [ ] 运行 `tests/host/run.sh`。
