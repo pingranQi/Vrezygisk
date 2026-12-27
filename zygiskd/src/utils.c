@@ -130,16 +130,19 @@ void unix_datagram_sendto(const char *restrict path, const void *restrict buf, s
 
   set_socket_create_context(current_attr);
 
-  if (strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
-    LOGE("unix datagram path is too long: %s", path);
+  size_t path_len = strlen(path);
+  if (path_len == 0 || path_len >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+    LOGE("unix_datagram_sendto: invalid socket path length (%zu)", path_len);
+
     set_socket_create_context("u:r:zygote:s0");
+
     return;
   }
 
   struct sockaddr_un addr = {
     .sun_family = AF_UNIX
   };
-  strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+  memcpy(addr.sun_path, path, path_len + 1);
 
   int socket_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
   if (socket_fd == -1) {
@@ -193,16 +196,19 @@ int unix_listener_from_path(const char *restrict path) {
     return -1;
   }
 
-  if (strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
-    LOGE("unix listener path is too long: %s", path);
+  size_t path_len = strlen(path);
+  if (path_len == 0 || path_len >= sizeof(addr.sun_path)) {
+    LOGE("unix_listener_from_path: invalid socket path length (%zu)", path_len);
+
     close(socket_fd);
+
     return -1;
   }
 
   struct sockaddr_un addr = {
     .sun_family = AF_UNIX
   };
-  strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+  memcpy(addr.sun_path, path, path_len + 1);
 
   if (bind(socket_fd, (struct sockaddr *)&addr, sizeof(struct sockaddr_un)) == -1) {
     LOGE("bind: %s", strerror(errno));
@@ -416,14 +422,11 @@ bool exec_command(char *restrict buf, size_t len, const char *restrict file, con
     close(link[1]);
 
     if (len > 0) {
-      ssize_t nbytes;
-      do {
-        nbytes = read(link[0], buf, len - 1);
-      } while (nbytes == -1 && errno == EINTR);
+      ssize_t nbytes = read(link[0], buf, len - 1);
       if (nbytes > 0) {
-        while (nbytes > 0 && (buf[nbytes - 1] == '\n' || buf[nbytes - 1] == '\r'))
-          nbytes--;
-        buf[nbytes] = '\0';
+        size_t used = (size_t)nbytes;
+        buf[used] = '\0';
+        if (used > 0 && buf[used - 1] == '\n') buf[used - 1] = '\0';
       } else {
         buf[0] = '\0';
       }

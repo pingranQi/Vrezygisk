@@ -9,19 +9,40 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <linux/limits.h>
 #include <unistd.h>
 
 #include "constants.h"
+#include "nsdaemon.h"
 #include "root_impl/common.h"
 #include "utils.h"
+#include "../../loader/src/include/ipc_names.h"
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SEAL
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#endif
 
 struct Module {
   char *name;
   int lib_fd;
   int companion;
+  bool removed;
+  bool quarantined;
 };
 
 struct Context {
@@ -42,112 +63,99 @@ struct rzd_info_payload {
 } __attribute__((packed));
 
 #define PATH_MODULES_DIR "/data/adb/modules"
-#define TMP_PATH "/data/adb/rezygisk"
+#define TMP_PATH RZ_RUNTIME_DIR
 #define CONTROLLER_SOCKET TMP_PATH "/init_monitor"
 #define PATH_CP_NAME TMP_PATH "/cp64.sock"
-#define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
-#define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
-#define MODULE_MEMFD_NAME "jit-cache"
+#define RZ_CP_TOKEN_FILE ".ipc_cp"
+#define RZ_MON_TOKEN_FILE ".ipc_mon"
 
-#ifndef MFD_CLOEXEC
-#define MFD_CLOEXEC 0x0001U
-#endif
-#ifndef MFD_ALLOW_SEALING
-#define MFD_ALLOW_SEALING 0x0002U
-#endif
-#ifndef F_ADD_SEALS
-#define F_ADD_SEALS 1033
-#endif
-#ifndef F_SEAL_SEAL
-#define F_SEAL_SEAL 0x0001
-#define F_SEAL_SHRINK 0x0002
-#define F_SEAL_GROW 0x0004
-#define F_SEAL_WRITE 0x0008
-#endif
+static pid_t g_nsdaemon_pid = -1;
+static int g_nsdaemon_fd = -1;
 
-static bool copy_fd_contents(int src_fd, int dst_fd, off_t file_size) {
+static bool copy_fd_contents(int src_fd, int dst_fd, off_t total_size) {
   off_t offset = 0;
-  while (offset < file_size) {
-    size_t remaining = (size_t)(file_size - offset);
-    ssize_t sent = sendfile(dst_fd, src_fd, &offset, remaining);
-    if (sent < 0) {
-      if (errno == EINTR) continue;
-      if (errno == EINVAL || errno == ENOSYS) {
-        if (lseek(src_fd, offset, SEEK_SET) == -1) return false;
-        char buf[16384];
-        while (offset < file_size) {
-          size_t chunk = (size_t)(file_size - offset);
-          if (chunk > sizeof(buf)) chunk = sizeof(buf);
-          ssize_t nread;
-          do {
-            nread = read(src_fd, buf, chunk);
-          } while (nread == -1 && errno == EINTR);
-          if (nread <= 0) return false;
-          ssize_t written = 0;
-          while (written < nread) {
-            ssize_t nwrite = write(dst_fd, buf + written, (size_t)(nread - written));
-            if (nwrite < 0) {
-              if (errno == EINTR) continue;
-              return false;
-            }
-            if (nwrite == 0) return false;
-            written += nwrite;
-          }
-          offset += nread;
-        }
-        return true;
-      }
+  while (offset < total_size) {
+    ssize_t sent = sendfile(dst_fd, src_fd, &offset, (size_t)(total_size - offset));
+    if (sent > 0) continue;
+    if (sent == -1 && errno == EINTR) continue;
+    break;
+  }
+  if (offset == total_size) return true;
+
+  if (lseek(src_fd, offset, SEEK_SET) == -1 ||
+      lseek(dst_fd, offset, SEEK_SET) == -1)
+    return false;
+
+  uint8_t buf[16384];
+  while (offset < total_size) {
+    size_t want = sizeof(buf);
+    if ((off_t)want > total_size - offset) want = (size_t)(total_size - offset);
+    ssize_t r = read(src_fd, buf, want);
+    if (r <= 0) {
+      if (r == -1 && errno == EINTR) continue;
       return false;
     }
-    if (sent == 0) return false;
+    size_t written = 0;
+    while (written < (size_t)r) {
+      ssize_t w = write(dst_fd, buf + written, (size_t)r - written);
+      if (w <= 0) {
+        if (w == -1 && errno == EINTR) continue;
+        return false;
+      }
+      written += (size_t)w;
+    }
+    offset += r;
   }
   return true;
 }
 
-/*
- * Stage module shared libraries into a sealed read-only memfd so no raw
- * /data/adb/modules/... file descriptor is handed to Zygote or companions.
- * Falls back to the opened regular-file fd only if memfd_create is unavailable
- * (e.g., kernels older than 3.17).
- */
-static int stage_module_memfd(const char *restrict so_path, const char *restrict name) {
-  int src_fd = open(so_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+static int stage_module_memfd(const char *so_path) {
+  int src_fd = open(so_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
   if (src_fd == -1) return -1;
 
   struct stat st;
-  if (fstat(src_fd, &st) == -1 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
-    LOGE("Module \"%s\" library is not a non-empty regular file", name);
+  if (fstat(src_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
     close(src_fd);
     return -1;
   }
 
-  int mfd = (int)syscall(__NR_memfd_create, MODULE_MEMFD_NAME, MFD_CLOEXEC | MFD_ALLOW_SEALING);
-  if (mfd == -1 && errno == ENOSYS) return src_fd;
+#ifdef __NR_memfd_create
+  int mfd = (int)syscall(__NR_memfd_create, "jit-cache", MFD_CLOEXEC | MFD_ALLOW_SEALING);
   if (mfd == -1 && errno == EINVAL)
-    mfd = (int)syscall(__NR_memfd_create, MODULE_MEMFD_NAME, MFD_CLOEXEC);
-  if (mfd == -1) {
-    LOGW("memfd_create unavailable for \"%s\" (%s); falling back to file fd",
-         name, strerror(errno));
-    return src_fd;
-  }
-
-  if (ftruncate(mfd, st.st_size) == -1 ||
-      !copy_fd_contents(src_fd, mfd, st.st_size) ||
-      lseek(mfd, 0, SEEK_SET) == -1) {
-    LOGW("Failed staging \"%s\" into memfd (%s); falling back to file fd",
-         name, strerror(errno));
-    close(mfd);
-    if (lseek(src_fd, 0, SEEK_SET) == -1) {
+    mfd = (int)syscall(__NR_memfd_create, "jit-cache", MFD_CLOEXEC);
+  if (mfd >= 0) {
+    if (ftruncate(mfd, st.st_size) == 0 && copy_fd_contents(src_fd, mfd, st.st_size)) {
+      int seals = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE;
+      (void)fcntl(mfd, F_ADD_SEALS, seals);
+      (void)lseek(mfd, 0, SEEK_SET);
       close(src_fd);
-      return -1;
+      return mfd;
     }
-    return src_fd;
+    close(mfd);
   }
-
-  (void)fcntl(mfd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
-  close(src_fd);
-  return mfd;
+#endif
+  /* Fallback for kernels without memfd_create (< 3.17). */
+  return src_fd;
 }
+
+static void send_monitor_msg(const void *buf, size_t len) {
+  char token[65] = { 0 };
+  if (rz_ipc_read_token(TMP_PATH, RZ_MON_TOKEN_FILE, token, sizeof(token))) {
+    struct sockaddr_un addr;
+    socklen_t alen = rz_ipc_fill_abstract_addr(&addr, token);
+    if (alen > 0) {
+      int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+      if (fd >= 0) {
+        (void)sendto(fd, buf, len, 0, (struct sockaddr *)&addr, alen);
+        close(fd);
+        return;
+      }
+    }
+  }
+  unix_datagram_sendto(CONTROLLER_SOCKET, buf, len);
+}
+#define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd64"
+#define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd64"
 
 #ifdef __aarch64__
   #define ARCH_STR "arm64-v8a"
@@ -192,7 +200,7 @@ static void load_modules(struct Context *restrict context) {
 
     if (access(disabled, F_OK) == 0) continue;
 
-    int lib_fd = stage_module_memfd(so_path, name);
+    int lib_fd = stage_module_memfd(so_path);
     if (lib_fd == -1) {
       LOGE("Failed loading module \"%s\"", name);
 
@@ -244,6 +252,8 @@ static void load_modules(struct Context *restrict context) {
 
     context->modules[context->len].lib_fd = lib_fd;
     context->modules[context->len].companion = -1;
+    context->modules[context->len].removed = false;
+    context->modules[context->len].quarantined = false;
     context->len++;
   }
 
@@ -262,6 +272,21 @@ static void free_modules(struct Context *restrict context) {
 
 static int create_daemon_socket(void) {
   set_socket_create_context("u:r:zygote:s0");
+
+  char token[RZ_IPC_TOKEN_LEN + 1];
+  if (rz_ipc_random_hex(token) &&
+      rz_ipc_write_token(TMP_PATH, RZ_CP_TOKEN_FILE, token)) {
+    struct sockaddr_un addr;
+    socklen_t alen = rz_ipc_fill_abstract_addr(&addr, token);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0 && alen > 0 &&
+        bind(fd, (struct sockaddr *)&addr, alen) == 0 &&
+        listen(fd, 8) == 0) {
+      LOGI("Bound randomized abstract daemon socket");
+      return fd;
+    }
+    if (fd >= 0) close(fd);
+  }
 
   return unix_listener_from_path(PATH_CP_NAME);
 }
@@ -417,7 +442,7 @@ void zygiskd_start(char *restrict argv[]) {
     message->len = (uint32_t)err_len;
     memcpy(message->data, msg, err_len);
 
-    unix_datagram_sendto(CONTROLLER_SOCKET, message, sizeof(struct rzd_msg_header) + err_len);
+    send_monitor_msg(message, sizeof(struct rzd_msg_header) + err_len);
     free(message);
 
     exit(EXIT_FAILURE);
@@ -453,7 +478,7 @@ void zygiskd_start(char *restrict argv[]) {
       raw_payload += module_name_len + 1;
     }
 
-    unix_datagram_sendto(CONTROLLER_SOCKET, message, sizeof(struct rzd_msg_header) + info_len);
+    send_monitor_msg(message, sizeof(struct rzd_msg_header) + info_len);
     free(message);
 
     LOGI("Sent root implementation and modules information to controller socket");
@@ -506,7 +531,7 @@ void zygiskd_start(char *restrict argv[]) {
           .cmd = ZYGOTE_INJECTED,
           .len = 0
         };
-        unix_datagram_sendto(CONTROLLER_SOCKET, &hdr, sizeof(hdr));
+        send_monitor_msg(&hdr, sizeof(hdr));
 
         break;
       }
@@ -660,6 +685,11 @@ void zygiskd_start(char *restrict argv[]) {
         }
 
         struct Module *module = &context.modules[index];
+        if (module->removed || module->quarantined || module->name == NULL) {
+          ret = write_uint8_t(client_fd, 0);
+          ASSURE_SIZE_WRITE("RequestCompanionSocket", "response", ret, sizeof(uint8_t), break);
+          break;
+        }
         if (module->companion >= 0) {
           if (!check_unix_socket(module->companion, false)) {
             LOGE(" - Companion for module \"%s\" crashed", module->name);
@@ -722,6 +752,12 @@ void zygiskd_start(char *restrict argv[]) {
           break;
         }
 
+        if (context.modules[index].removed || context.modules[index].name == NULL) {
+          ret = write_uint8_t(client_fd, 0);
+          ASSURE_SIZE_WRITE("GetModuleDir", "response", ret, sizeof(uint8_t), break);
+          break;
+        }
+
         char module_dir[PATH_MAX];
         snprintf(module_dir, PATH_MAX, "%s/%s", PATH_MODULES_DIR, context.modules[index].name);
 
@@ -757,10 +793,20 @@ void zygiskd_start(char *restrict argv[]) {
         ret = write_uint32_t(client_fd, our_pid);
         ASSURE_SIZE_WRITE("UpdateMountNamespace", "our_pid", ret, sizeof(our_pid), break);
 
-        if ((enum MountNamespaceState)mns_state == Clean)
+        int ns_fd = -1;
+        if ((enum MountNamespaceState)mns_state == Clean) {
           save_mns_fd(pid, Mounted, impl);
-
-        int ns_fd = save_mns_fd(pid, (enum MountNamespaceState)mns_state, impl);
+          if (g_nsdaemon_pid > 0 && g_nsdaemon_fd >= 0 &&
+              kill(g_nsdaemon_pid, 0) == 0) {
+            ns_fd = g_nsdaemon_fd;
+          } else {
+            nsdaemon_stop(&g_nsdaemon_pid, &g_nsdaemon_fd);
+            g_nsdaemon_pid = nsdaemon_start(pid, impl, &g_nsdaemon_fd);
+            ns_fd = g_nsdaemon_fd;
+          }
+        }
+        if (ns_fd == -1)
+          ns_fd = save_mns_fd(pid, (enum MountNamespaceState)mns_state, impl);
         if (ns_fd == -1) {
           LOGE("Failed to save mount namespace fd for pid %d: %s", pid, strerror(errno));
 
@@ -803,8 +849,9 @@ void zygiskd_start(char *restrict argv[]) {
           module->lib_fd = -1;
         }
 
-        memmove(&context.modules[index], &context.modules[index + 1], (context.len - index - 1) * sizeof(struct Module));
-        context.len--;
+        /* Keep indices stable for already-forked Zygote instances (VexZygisk pattern). */
+        module->removed = true;
+        module->quarantined = true;
 
         ret = write_uint8_t(client_fd, 1);
         ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(uint8_t), break);
@@ -816,6 +863,7 @@ void zygiskd_start(char *restrict argv[]) {
     close(client_fd);
   }
 
+  nsdaemon_stop(&g_nsdaemon_pid, &g_nsdaemon_fd);
   close(socket_fd);
   free_modules(&context);
   root_impl_cleanup();
