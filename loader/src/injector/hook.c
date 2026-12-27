@@ -97,6 +97,18 @@ struct zygisk_context {
 static struct zygisk_context *g_ctx = NULL;
 /* Serialize API entry against context teardown; protects g_ctx lifetime. */
 static pthread_mutex_t g_ctx_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_ctx_atfork_once = PTHREAD_ONCE_INIT;
+
+/* Keep the lifecycle mutex usable in both sides of fork(). */
+static void g_ctx_atfork_prepare(void) { pthread_mutex_lock(&g_ctx_lock); }
+static void g_ctx_atfork_parent(void) { pthread_mutex_unlock(&g_ctx_lock); }
+static void g_ctx_atfork_child(void) { pthread_mutex_unlock(&g_ctx_lock); }
+
+static void g_ctx_register_atfork(void) {
+  int rc = pthread_atfork(g_ctx_atfork_prepare, g_ctx_atfork_parent,
+                          g_ctx_atfork_child);
+  if (rc != 0) LOGE("pthread_atfork failed: %d", rc);
+}
 
 /* INFO: Helper macros for flags */
 #define FLAG_SET(ctx, f) ((ctx)->flags |= (1u << (f)))
@@ -1645,6 +1657,7 @@ static void rz_init(struct zygisk_context *ctx, JNIEnv *env, void *args) {
   ctx->args.ptr = args;
   ctx->pid = -1;
   pthread_mutex_init(&ctx->hook_info_lock, NULL);
+  pthread_once(&g_ctx_atfork_once, g_ctx_register_atfork);
 
   pthread_mutex_lock(&g_ctx_lock);
   g_ctx = ctx;
