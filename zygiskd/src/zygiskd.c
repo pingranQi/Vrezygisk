@@ -477,25 +477,34 @@ void zygiskd_start(char *restrict argv[]) {
   while (1) {
     int client_fd = accept(socket_fd, NULL, NULL);
     if (client_fd == -1) {
+      if (errno == EINTR) continue;
       LOGE("accept: %s", strerror(errno));
-
       break;
+    }
+
+    /* This daemon exposes root-management operations; only root peers are valid. */
+    struct ucred peer_cred;
+    socklen_t peer_cred_len = sizeof(peer_cred);
+    if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED,
+                   &peer_cred, &peer_cred_len) == -1 ||
+        peer_cred_len != sizeof(peer_cred) || peer_cred.pid <= 0 ||
+        peer_cred.uid != 0) {
+      LOGW("Rejecting unauthenticated daemon client (pid=%d uid=%u gid=%u)",
+           peer_cred.pid, peer_cred.uid, peer_cred.gid);
+      close(client_fd);
+      continue;
     }
 
     uint8_t action8 = 0;
     ssize_t len = read_uint8_t(client_fd, &action8);
     if (len == -1) {
       LOGE("read: %s", strerror(errno));
-
       close(client_fd);
-
-      break;
+      continue;
     } else if (len == 0) {
       LOGI("Client disconnected");
-
       close(client_fd);
-
-      break;
+      continue;
     }
 
     enum DaemonSocketAction action = (enum DaemonSocketAction)action8;
@@ -809,6 +818,10 @@ void zygiskd_start(char *restrict argv[]) {
         ret = write_uint8_t(client_fd, 1);
         ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(uint8_t), break);
 
+        break;
+      }
+      default: {
+        LOGW("Rejecting unknown daemon socket action: %u", action8);
         break;
       }
     }
