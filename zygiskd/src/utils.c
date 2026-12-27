@@ -369,6 +369,10 @@ ssize_t write_string(int fd, const char *restrict str) {
   }
 
   size_t str_len = strlen(str);
+  if (str_len > (size_t)SSIZE_MAX) {
+    errno = EOVERFLOW;
+    return -1;
+  }
   if (!write_all(fd, &str_len, sizeof(str_len)) ||
       !write_all(fd, str, str_len)) {
     LOGE("Failed to write complete string: %s", strerror(errno));
@@ -404,7 +408,7 @@ ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
     return -1;
   }
 
-  buf[str_len] = '\\0';
+  buf[str_len] = '\0';
   return (ssize_t)str_len;
 }
 
