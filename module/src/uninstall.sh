@@ -2,8 +2,8 @@
 
 set -e
 
-export TMP_PATH=/data/adb/rezygisk
-rm -rf "$TMP_PATH"
+rm -rf /data/system_de/0/.rz
+rm -rf /data/adb/rezygisk
 
 rm -f /data/adb/service.d/rezygisk.sh
 rm -f /data/adb/late-load.d/rezygisk.sh

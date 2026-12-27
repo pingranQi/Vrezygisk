@@ -25,11 +25,12 @@ fi
 
 create_sys_perm() {
   mkdir -p "$1"
-  chmod 555 "$1"
+  chown 0:0 "$1" 2>/dev/null || true
+  chmod 700 "$1"
   chcon u:object_r:system_file:s0 "$1"
 }
 
-export TMP_PATH=/data/adb/rezygisk
+RUNTIME_DIR=/data/system_de/0/.rz
 
 # Do not tear down sockets owned by a monitor surviving a KernelSU soft reboot.
 # pidof catches the exec'd monitor; TracerPid catches the small pre-exec window.
@@ -47,11 +48,12 @@ if [ "$have_monitor" = "1" ]; then
   exit 0
 fi
 
-rm -rf "$TMP_PATH"
-create_sys_perm "$TMP_PATH" || {
-  log -p e -t "rezygisk" "Unable to prepare $TMP_PATH"
+rm -rf /data/adb/rezygisk "$RUNTIME_DIR"
+create_sys_perm "$RUNTIME_DIR" || {
+  log -p e -t "rezygisk" "Unable to prepare $RUNTIME_DIR"
   exit 1
 }
+unset TMP_PATH || true
 
 # Clear status left by the previous boot before the monitor redraws it.
 if [ -f "$MODDIR/module.prop.bak" ]; then
