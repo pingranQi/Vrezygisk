@@ -123,17 +123,22 @@ static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
     if (end > hi) hi = end;
   }
 
-  if (hi <= lo) {
-    LOGE("Invalid PT_LOAD segments");
-
+  if (hi <= lo || page_size == 0 ||
+      (page_size & (page_size - 1)) != 0 ||
+      hi > UINTPTR_MAX - (page_size - 1)) {
+    LOGE("Invalid or overflowing PT_LOAD address range");
     free(phdr);
-
     return false;
   }
 
-  /* INFO: Page-align the address range */
+  /* INFO: Page-align the address range after validating arithmetic. */
   lo = (ElfW(Addr))page_start((uintptr_t)lo, page_size);
   hi = (ElfW(Addr))page_end((uintptr_t)hi, page_size);
+  if (hi <= lo) {
+    LOGE("Invalid aligned ELF mapping size");
+    free(phdr);
+    return false;
+  }
 
   *out_min_vaddr = lo;
   *out_map_size = (size_t)(hi - lo);
@@ -242,8 +247,13 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
   out->dyn_off = (off_t)dyn_phdr->p_offset;
   out->dyn_sz = (size_t)dyn_phdr->p_filesz;
 
-  size_t dyn_count = out->dyn_sz / sizeof(ElfW(Dyn));
+  if (out->dyn_sz < sizeof(ElfW(Dyn)) ||
+      out->dyn_sz % sizeof(ElfW(Dyn)) != 0) {
+    LOGE("Invalid PT_DYNAMIC size");
+    goto cleanup;
+  }
 
+  size_t dyn_count = out->dyn_sz / sizeof(ElfW(Dyn));
   dyn = (ElfW(Dyn) *)calloc(dyn_count, sizeof(ElfW(Dyn)));
   if (!dyn) {
     LOGE("Failed to allocate memory for dynamic entries");
@@ -313,10 +323,15 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
     }
   }
 
-  /* INFO: Validate required entries */
+  /* INFO: Validate required entries and cap attacker-controlled allocations. */
   if (!syment) syment = sizeof(ElfW(Sym));
+  if (syment != sizeof(ElfW(Sym)) ||
+      strsz == 0 || strsz > (16u * 1024u * 1024u)) {
+    LOGE("Invalid DT_SYMENT or unreasonable DT_STRSZ (%zu)", strsz);
+    goto cleanup;
+  }
 
-  if (!symtab_vaddr || !strtab_vaddr || !strsz) {
+  if (!symtab_vaddr || !strtab_vaddr) {
     LOGE("Missing DT_SYMTAB/DT_STRTAB/DT_STRSZ");
 
     goto cleanup;
@@ -454,6 +469,10 @@ static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const cha
     if (sym.st_name == 0 || sym.st_name >= info->strsz) continue;
 
     const char *name = &info->strtab[sym.st_name];
+    if (memchr(name, '\0', info->strsz - sym.st_name) == NULL) {
+      LOGE("Unterminated dynamic symbol name at offset %u", sym.st_name);
+      return false;
+    }
     if (strcmp(name, sym_name) != 0 || sym.st_shndx == SHN_UNDEF) continue;
 
     *out_value = sym.st_value;
@@ -479,6 +498,10 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
                                 struct maps_info *local_map, struct maps_info *remote_map,
                                 const char *const *needed_paths, uintptr_t load_bias,
                                 size_t sym_idx, uintptr_t *out_addr) {
+  if (sym_idx >= info->nsyms || info->syment != sizeof(ElfW(Sym))) {
+    LOGE("Dynamic symbol index is out of bounds: %zu", sym_idx);
+    return false;
+  }
   ElfW(Sym) sym;
 
   if (!read_loop_offset(fd, &sym, sizeof(sym), info->symtab_off + (off_t)(sym_idx * info->syment)))
@@ -495,7 +518,10 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
   if (sym.st_name == 0 || sym.st_name >= info->strsz) return false;
 
   const char *name = &info->strtab[sym.st_name];
-  if (!name || !*name) return false;
+  if (memchr(name, '\0', info->strsz - sym.st_name) == NULL || !*name) {
+    LOGE("Invalid or unterminated undefined symbol name");
+    return false;
+  }
 
   /* TODO: In CSOLoader, they're optional. Since it's broken to solve those *ATM*, just bypass. */
   if (strcmp(name, "__register_frame") == 0 || strcmp(name, "__deregister_frame") == 0) {
@@ -542,6 +568,21 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
   return false;
 }
 
+static bool relocation_target_address(uintptr_t load_bias, ElfW(Addr) r_offset,
+                                       uintptr_t remote_base, size_t map_size,
+                                       uintptr_t *out_target) {
+  if (r_offset > UINTPTR_MAX - load_bias ||
+      map_size > UINTPTR_MAX - remote_base) return false;
+
+  uintptr_t target = load_bias + (uintptr_t)r_offset;
+  uintptr_t map_end = remote_base + map_size;
+  if (target < remote_base || target > map_end ||
+      sizeof(ElfW(Addr)) > map_end - target) return false;
+
+  *out_target = target;
+  return true;
+}
+
 static bool write_remote_addr(int pid, uintptr_t addr, ElfW(Addr) value) {
   return write_proc(pid, addr, &value, sizeof(value)) == (ssize_t)sizeof(value);
 }
@@ -554,7 +595,9 @@ static bool read_remote_addr(int pid, uintptr_t addr, ElfW(Addr) *out) {
 static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
                                struct maps_info *local_map, struct maps_info *remote_map,
                                const char *const *needed_paths, uintptr_t load_bias,
+                               uintptr_t remote_base, size_t map_size,
                                off_t rela_off, size_t rela_sz) {
+  if (rela_sz % sizeof(ElfW(Rela)) != 0) return false;
   size_t count = rela_sz / sizeof(ElfW(Rela));
 
   for (size_t i = 0; i < count; i++) {
@@ -563,7 +606,11 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
 
     unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
     unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
-    uintptr_t target = (uintptr_t)load_bias + (uintptr_t)r.r_offset;
+    uintptr_t target = 0;
+    if (!relocation_target_address(load_bias, r.r_offset, remote_base, map_size, &target)) {
+      LOGE("RELA target is outside the mapped image");
+      return false;
+    }
     ElfW(Addr) value = 0;
 
     #if defined(__aarch64__)
@@ -614,7 +661,9 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
 static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
                               const char *const *needed_paths, uintptr_t load_bias,
+                              uintptr_t remote_base, size_t map_size,
                               off_t rel_off, size_t rel_sz) {
+  if (rel_sz % sizeof(ElfW(Rel)) != 0) return false;
   size_t count = rel_sz / sizeof(ElfW(Rel));
 
   for (size_t i = 0; i < count; i++) {
@@ -623,7 +672,11 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
 
     unsigned type = (unsigned)ELF_R_TYPE(r.r_info);
     unsigned sym = (unsigned)ELF_R_SYM(r.r_info);
-    uintptr_t target = (uintptr_t)load_bias + (uintptr_t)r.r_offset;
+    uintptr_t target = 0;
+    if (!relocation_target_address(load_bias, r.r_offset, remote_base, map_size, &target)) {
+      LOGE("REL target is outside the mapped image");
+      return false;
+    }
     ElfW(Addr) addend = 0;
     ElfW(Addr) value = 0;
 
@@ -689,26 +742,27 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
 
 static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
-                              const char *const *needed_paths, uintptr_t load_bias) {
+                              const char *const *needed_paths, uintptr_t load_bias,
+                              uintptr_t remote_base, size_t map_size) {
   /* INFO: Process RELA section */
   if (info->rela_sz && info->rela_off) {
-    if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->rela_off, info->rela_sz))
+    if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, remote_base, map_size, info->rela_off, info->rela_sz))
       return false;
   }
 
   /* INFO: Process REL section */
   if (info->rel_sz && info->rel_off) {
-    if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->rel_off, info->rel_sz))
+    if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, remote_base, map_size, info->rel_off, info->rel_sz))
       return false;
   }
 
   /* INFO: Process JMPREL section (PLT relocations) - uses same format as RELA/REL */
   if (info->jmprel_sz && info->jmprel_off) {
     if (info->pltrel_type == DT_RELA) {
-      if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->jmprel_off, info->jmprel_sz))
+      if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, remote_base, map_size, info->jmprel_off, info->jmprel_sz))
         return false;
     } else if (info->pltrel_type == DT_REL) {
-      if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->jmprel_off, info->jmprel_sz))
+      if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, remote_base, map_size, info->jmprel_off, info->jmprel_sz))
         return false;
     } else {
       LOGE("Unknown DT_PLTREL type %d", info->pltrel_type);
@@ -1138,7 +1192,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   }
 
   /* INFO: Apply all relocations */
-  if (!apply_relocations(pid, fd, &dinfo, local_map, remote_map, needed_paths, load_bias)) {
+  if (!apply_relocations(pid, fd, &dinfo, local_map, remote_map, needed_paths, load_bias, remote_base, map_size)) {
     LOGE("Failed to apply relocations");
 
     cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
