@@ -1076,61 +1076,70 @@ static bool api_plt_hook_commit_v4(void) {
 #define DECODE_ID(ptr) ((size_t)(ptr) - RZID_MAGIC)
 
 static int api_connect_companion(void *id) {
-  if (!g_ctx) return -1;
-
-  if ((size_t)id < RZID_MAGIC || (size_t)id >= RZID_MAGIC + zygisk_module_length) {
-    LOGE("Invalid (encoded) module id %zu", (size_t)id);
-
+  pthread_mutex_lock(&g_ctx_lock);
+  if (!g_ctx || (size_t)id < RZID_MAGIC ||
+      (size_t)id >= RZID_MAGIC + zygisk_module_length) {
+    LOGE("Invalid or unavailable module id %zu", (size_t)id);
+    pthread_mutex_unlock(&g_ctx_lock);
     return -1;
   }
-
-  return rezygiskd_connect_companion(DECODE_ID(id));
+  int fd = rezygiskd_connect_companion(DECODE_ID(id));
+  pthread_mutex_unlock(&g_ctx_lock);
+  return fd;
 }
 
 static void api_set_option(void *id, enum rezygisk_options opt) {
-  if (!g_ctx) return;
-
-  if ((size_t)id < RZID_MAGIC || (size_t)id >= RZID_MAGIC + zygisk_module_length) {
-    LOGE("Invalid (encoded) module id %zu", (size_t)id);
-
+  pthread_mutex_lock(&g_ctx_lock);
+  if (!g_ctx || (size_t)id < RZID_MAGIC ||
+      (size_t)id >= RZID_MAGIC + zygisk_module_length) {
+    LOGE("Invalid or unavailable module id %zu", (size_t)id);
+    pthread_mutex_unlock(&g_ctx_lock);
     return;
   }
 
   switch (opt) {
-    case FORCE_DENYLIST_UNMOUNT: {
+    case FORCE_DENYLIST_UNMOUNT:
       FLAG_SET(g_ctx, DO_REVERT_UNMOUNT);
-
       break;
-    }
-    case DLCLOSE_MODULE_LIBRARY: {
-      struct rezygisk_module *m_lib = &zygisk_modules[DECODE_ID(id)];
-      m_lib->unload = true;
-
+    case DLCLOSE_MODULE_LIBRARY:
+      zygisk_modules[DECODE_ID(id)].unload = true;
       break;
-    }
+    default:
+      LOGW("Ignoring unknown Zygisk option: %d", (int)opt);
+      break;
   }
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static int api_get_module_dir(void *id) {
-  if (!g_ctx) return -1;
-
-  if ((size_t)id < RZID_MAGIC || (size_t)id >= RZID_MAGIC + zygisk_module_length) {
-    LOGE("Invalid (encoded) module id %zu", (size_t)id);
-
+  pthread_mutex_lock(&g_ctx_lock);
+  if (!g_ctx || (size_t)id < RZID_MAGIC ||
+      (size_t)id >= RZID_MAGIC + zygisk_module_length) {
+    LOGE("Invalid or unavailable module id %zu", (size_t)id);
+    pthread_mutex_unlock(&g_ctx_lock);
     return -1;
   }
-
-  return rezygiskd_get_module_dir(DECODE_ID(id));
+  int fd = rezygiskd_get_module_dir(DECODE_ID(id));
+  pthread_mutex_unlock(&g_ctx_lock);
+  return fd;
 }
 
 static uint32_t api_get_flags(void) {
-  if (!g_ctx) return 0;
-
-  return (g_ctx->info_flags & ~PRIVATE_MASK);
+  pthread_mutex_lock(&g_ctx_lock);
+  uint32_t flags = g_ctx ? (g_ctx->info_flags & ~PRIVATE_MASK) : 0;
+  pthread_mutex_unlock(&g_ctx_lock);
+  return flags;
 }
 
 bool rezygisk_module_register(struct rezygisk_api *api, struct rezygisk_abi const *target_module) {
-  if (!g_ctx || !api || !target_module || target_module->api_version > REZYGISK_API_VERSION) return false;
+  pthread_mutex_lock(&g_ctx_lock);
+  if (!g_ctx || !api || !target_module ||
+      target_module->api_version > REZYGISK_API_VERSION ||
+      (size_t)api->impl < RZID_MAGIC ||
+      (size_t)api->impl >= RZID_MAGIC + zygisk_module_length) {
+    pthread_mutex_unlock(&g_ctx_lock);
+    return false;
+  }
 
   LOGD("Registering module with API version %ld", target_module->api_version);
 
@@ -1157,6 +1166,7 @@ bool rezygisk_module_register(struct rezygisk_api *api, struct rezygisk_abi cons
     api->get_flags = api_get_flags;
   }
 
+  pthread_mutex_unlock(&g_ctx_lock);
   return true;
 }
 
