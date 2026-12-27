@@ -1083,9 +1083,11 @@ static int api_connect_companion(void *id) {
     pthread_mutex_unlock(&g_ctx_lock);
     return -1;
   }
-  int fd = rezygiskd_connect_companion(DECODE_ID(id));
+  size_t module_index = DECODE_ID(id);
   pthread_mutex_unlock(&g_ctx_lock);
-  return fd;
+
+  /* Do not hold the context lock across potentially blocking IPC. */
+  return rezygiskd_connect_companion(module_index);
 }
 
 static void api_set_option(void *id, enum rezygisk_options opt) {
@@ -1119,9 +1121,11 @@ static int api_get_module_dir(void *id) {
     pthread_mutex_unlock(&g_ctx_lock);
     return -1;
   }
-  int fd = rezygiskd_get_module_dir(DECODE_ID(id));
+  size_t module_index = DECODE_ID(id);
   pthread_mutex_unlock(&g_ctx_lock);
-  return fd;
+
+  /* Do not hold the context lock across potentially blocking IPC. */
+  return rezygiskd_get_module_dir(module_index);
 }
 
 static uint32_t api_get_flags(void) {
