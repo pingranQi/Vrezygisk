@@ -39,8 +39,22 @@
 #define MFD_CLOEXEC 0x0001U
 #endif
 
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+
 #ifndef MFD_EXEC
 #define MFD_EXEC 0x0010U
+#endif
+
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SEAL
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
 #endif
 
 struct hide_target {
@@ -271,7 +285,10 @@ static int get_hide_memfd(void) {
   if (hide_memfd != -1) return hide_memfd;
   if (hide_memfd_refused || hide_memfd_sealed) return -1;
 
-  int fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME, MFD_CLOEXEC | MFD_EXEC);
+  int fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME,
+                        MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC);
+  if (fd == -1 && errno == EINVAL)
+    fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME, MFD_CLOEXEC | MFD_ALLOW_SEALING);
   if (fd == -1 && errno == EINVAL)
     fd = (int)syscall(__NR_memfd_create, HIDE_MEMFD_NAME, MFD_CLOEXEC);
 
@@ -359,6 +376,7 @@ static bool hide_one_map(const struct hide_target *target) {
                            MAP_SHARED, fd, offset);
     if (file_copy == MAP_FAILED) {
       PLOGE("anonymous memory: map executable memfd copy for %s", target->path);
+      (void)ftruncate(fd, offset);
       goto cleanup;
     }
 
@@ -453,6 +471,8 @@ bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
   free_hide_state(&state);
 
   if (hide_memfd != -1) {
+    (void)fcntl(hide_memfd, F_ADD_SEALS,
+                F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
     close(hide_memfd);
     hide_memfd = -1;
     hide_memfd_sealed = true;
