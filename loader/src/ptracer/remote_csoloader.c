@@ -117,8 +117,15 @@ static bool compute_load_layout(int fd, size_t page_size, ElfW(Ehdr) *eh,
 
   for (int i = 0; i < eh->e_phnum; i++) {
     if (phdr[i].p_type != PT_LOAD) continue;
-    if (phdr[i].p_vaddr < lo) lo = phdr[i].p_vaddr;
 
+    if (phdr[i].p_filesz > phdr[i].p_memsz ||
+        phdr[i].p_memsz > UINTPTR_MAX - (uintptr_t)phdr[i].p_vaddr) {
+      LOGE("Invalid or overflowing PT_LOAD segment %d", i);
+      free(phdr);
+      return false;
+    }
+
+    if (phdr[i].p_vaddr < lo) lo = phdr[i].p_vaddr;
     ElfW(Addr) end = phdr[i].p_vaddr + phdr[i].p_memsz;
     if (end > hi) hi = end;
   }
