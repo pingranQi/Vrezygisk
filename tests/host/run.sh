@@ -92,3 +92,12 @@ else
     -o "$TMP_DIR/test_resource_lifecycle"
   "$TMP_DIR/test_resource_lifecycle"
 fi
+
+# Hardening: randomized abstract IPC names, bootloop guard, and APS2 decoder.
+"$CC_BIN" $CFLAGS \
+  -I"$ROOT_DIR/loader/src/include" \
+  -I"$ROOT_DIR/loader/src/ptracer" \
+  -I"$ROOT_DIR/loader/src/sys_bridge" \
+  "$ROOT_DIR/loader/src/sys_bridge/sys_bridge.c" \
+  "$ROOT_DIR/tests/host/test_hardening.c" -o "$TMP_DIR/test_hardening"
+"$TMP_DIR/test_hardening"
