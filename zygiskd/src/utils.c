@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <stdio.h>\n#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -315,14 +315,42 @@ int read_fd(int fd) {
   return received_fd;
 }
 
-#define write_func(type)                    \
-  ssize_t write_## type(int fd, type val) { \
-    return write(fd, &val, sizeof(type));   \
+/* Complete stream I/O: read/write may legally transfer fewer bytes. */
+static bool write_all(int fd, const void *data, size_t len) {
+  const unsigned char *p = (const unsigned char *)data;
+  size_t done = 0;
+  while (done < len) {
+    ssize_t n = write(fd, p + done, len - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+    done += (size_t)n;
+  }
+  return true;
+}
+
+static bool read_all(int fd, void *data, size_t len) {
+  unsigned char *p = (unsigned char *)data;
+  size_t done = 0;
+  while (done < len) {
+    ssize_t n = read(fd, p + done, len - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false; /* EOF before the complete field */
+    done += (size_t)n;
+  }
+  return true;
+}
+
+#define write_func(type)                                      \
+  ssize_t write_## type(int fd, type val) {                   \
+    if (!write_all(fd, &val, sizeof(type))) return -1;         \
+    return (ssize_t)sizeof(type);                             \
   }
 
-#define read_func(type)                     \
-  ssize_t read_## type(int fd, type *val) { \
-    return read(fd, val, sizeof(type));     \
+#define read_func(type)                                       \
+  ssize_t read_## type(int fd, type *val) {                   \
+    if (val == NULL || !read_all(fd, val, sizeof(type)))       \
+      return -1;                                               \
+    return (ssize_t)sizeof(type);                             \
   }
 
 write_func(size_t)
@@ -335,49 +363,49 @@ write_func(uint8_t)
 read_func(uint8_t)
 
 ssize_t write_string(int fd, const char *restrict str) {
+  if (str == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+
   size_t str_len = strlen(str);
-  ssize_t written_bytes = write(fd, &str_len, sizeof(size_t));
-  if (written_bytes != sizeof(size_t)) {
-    LOGE("Failed to write string length: Not all bytes were written (%zd != %zu).", written_bytes, sizeof(size_t));
-
+  if (!write_all(fd, &str_len, sizeof(str_len)) ||
+      !write_all(fd, str, str_len)) {
+    LOGE("Failed to write complete string: %s", strerror(errno));
     return -1;
   }
 
-  written_bytes = write(fd, str, str_len);
-  if ((size_t)written_bytes != str_len) {
-    LOGE("Failed to write string: Not all bytes were written.");
-
-    return -1;
-  }
-
-  return written_bytes;
+  /* Preserve the historical return value: payload bytes, excluding length. */
+  return (ssize_t)str_len;
 }
 
 ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
+  if (buf == NULL || buf_size == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
   size_t str_len = 0;
-  ssize_t read_bytes = read(fd, &str_len, sizeof(size_t));
-  if (read_bytes != (ssize_t)sizeof(size_t)) {
-    LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).", read_bytes, sizeof(size_t));
-
+  if (!read_all(fd, &str_len, sizeof(str_len))) {
+    LOGE("Failed to read complete string length: %s", strerror(errno));
     return -1;
   }
 
-  if (str_len > buf_size - 1) {
-    LOGE("Failed to read string: Buffer is too small (%zu > %zu - 1).", str_len, buf_size);
-
+  /* Reserve one byte for NUL; this also rejects oversized peer-controlled lengths. */
+  if (str_len >= buf_size || str_len > (size_t)SSIZE_MAX) {
+    LOGE("String length exceeds destination buffer (%zu >= %zu).",
+         str_len, buf_size);
+    errno = EMSGSIZE;
     return -1;
   }
 
-  read_bytes = read(fd, buf, str_len);
-  if (read_bytes != (ssize_t)str_len) {
-    LOGE("Failed to read string: Promised bytes doesn't exist (%zd != %zu).", read_bytes, str_len);
-
+  if (!read_all(fd, buf, str_len)) {
+    LOGE("Failed to read complete string payload: %s", strerror(errno));
     return -1;
   }
 
-  if (str_len > 0) buf[str_len] = '\0';
-
-  return read_bytes;
+  buf[str_len] = '\\0';
+  return (ssize_t)str_len;
 }
 
 /* INFO: Cannot use restrict here as execv does not have restrict */
