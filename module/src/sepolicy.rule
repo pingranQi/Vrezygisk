@@ -22,5 +22,3 @@ allow system_server system_server process execmem
 allow zygote tmpfs file *
 allow zygote appdomain_tmpfs file *
 
-# INFO: Needed for Tango Zygote
-allow zygote system_lib_file file execmod
