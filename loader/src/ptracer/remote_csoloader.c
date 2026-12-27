@@ -782,61 +782,93 @@ static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
 }
 
 /* Run constructors only after relocations and final page protections are in place. */
-static void run_init_functions(int pid, struct user_regs_struct *regs,
+static bool run_init_functions(int pid, struct user_regs_struct *regs,
                                struct maps_info *remote_map,
-                               const struct elf_dyn_info *info, uintptr_t load_bias) {
+                               const struct elf_dyn_info *info, uintptr_t load_bias,
+                               uintptr_t remote_base, size_t map_size) {
   struct user_regs_struct saved = *regs;
   void *return_addr = find_module_return_addr(remote_map, "libc.so");
-
-  if (!return_addr) {
-    LOGE("Failed to find a return address in libc.so, skipping library initializers");
-    return;
+  if (!return_addr || map_size > UINTPTR_MAX - remote_base) {
+    LOGE("Cannot establish a safe constructor call range");
+    return false;
   }
 
-  size_t count = 0;
-  if (info->init_array_vaddr && info->init_array_sz) {
-    count = info->init_array_sz / sizeof(ElfW(Addr));
-    if (count > 4096) {
-      LOGW("DT_INIT_ARRAY declares %zu entries, clamping to 4096", count);
-      count = 4096;
-    }
+  uintptr_t map_end = remote_base + map_size;
+  if (info->init_array_sz % sizeof(ElfW(Addr)) != 0) {
+    LOGE("DT_INIT_ARRAYSZ is not aligned to ElfW(Addr)");
+    return false;
+  }
+
+  size_t count = info->init_array_sz / sizeof(ElfW(Addr));
+  if (count > 4096) {
+    LOGE("DT_INIT_ARRAY declares too many entries: %zu", count);
+    return false;
   }
 
   if (info->init_vaddr) {
+    if (info->init_vaddr > UINTPTR_MAX - load_bias) {
+      LOGE("DT_INIT address overflows");
+      return false;
+    }
     uintptr_t fn = load_bias + (uintptr_t)info->init_vaddr;
+    if (fn < remote_base || fn >= map_end) {
+      LOGE("DT_INIT address is outside the mapped image");
+      return false;
+    }
+
     LOGD("calling DT_INIT at %p", (void *)fn);
     remote_call(pid, regs, fn, (uintptr_t)return_addr, NULL, 0);
     bool faulted = (uintptr_t)regs->REG_IP != (uintptr_t)return_addr;
     *regs = saved;
     if (faulted) {
-      LOGE("DT_INIT faulted, skipping remaining initializers");
-      return;
+      LOGE("DT_INIT faulted; aborting module load");
+      return false;
     }
   }
 
+  if (count == 0) return true;
+  if (info->init_array_vaddr > UINTPTR_MAX - load_bias) {
+    LOGE("DT_INIT_ARRAY address overflows");
+    return false;
+  }
+
+  uintptr_t array_start = load_bias + (uintptr_t)info->init_array_vaddr;
+  if (array_start < remote_base || array_start > map_end ||
+      info->init_array_sz > map_end - array_start) {
+    LOGE("DT_INIT_ARRAY is outside the mapped image");
+    return false;
+  }
+
   for (size_t i = 0; i < count; i++) {
-    uintptr_t slot = load_bias + (uintptr_t)info->init_array_vaddr + i * sizeof(ElfW(Addr));
+    uintptr_t slot = array_start + i * sizeof(ElfW(Addr));
     ElfW(Addr) fn_value = 0;
     if (read_proc(pid, slot, &fn_value, sizeof(fn_value)) != (ssize_t)sizeof(fn_value)) {
       LOGE("Failed to read DT_INIT_ARRAY entry %zu at %p", i, (void *)slot);
-      break;
+      *regs = saved;
+      return false;
     }
-    if (!fn_value) continue;
+    if (fn_value == 0 || fn_value == (ElfW(Addr))-1) continue;
 
     uintptr_t fn = (uintptr_t)fn_value;
+    if (fn < remote_base || fn >= map_end) {
+      LOGE("DT_INIT_ARRAY[%zu] target is outside the mapped image", i);
+      *regs = saved;
+      return false;
+    }
+
     LOGD("calling DT_INIT_ARRAY[%zu] at %p", i, (void *)fn);
     remote_call(pid, regs, fn, (uintptr_t)return_addr, NULL, 0);
     bool faulted = (uintptr_t)regs->REG_IP != (uintptr_t)return_addr;
     *regs = saved;
     if (faulted) {
-      LOGE("DT_INIT_ARRAY[%zu] faulted, stopping initializers", i);
-      break;
+      LOGE("DT_INIT_ARRAY[%zu] faulted; aborting module load", i);
+      return false;
     }
   }
 
   *regs = saved;
+  return true;
 }
-
 
 bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *regs,
                                              struct maps_info *remote_map, struct maps_info *local_map,
@@ -1235,7 +1267,17 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   }
 
   /* ELF constructors must run after relocation/protection and before module entry. */
-  run_init_functions(pid, regs, remote_map, &dinfo, load_bias);
+  if (!run_init_functions(pid, regs, remote_map, &dinfo, load_bias, remote_base, map_size)) {
+    LOGE("ELF constructor execution failed");
+
+    cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
+    free((void *)needed_paths);
+    elf_dyn_info_destroy(&dinfo);
+    free(phdr);
+    close(fd);
+    *regs = regs_saved;
+    return false;
+  }
 
   ElfW(Addr) entry_value = 0;
   if (!find_dynsym_value(fd, &dinfo, "entry", &entry_value)) {
