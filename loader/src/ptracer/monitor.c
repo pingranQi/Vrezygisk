@@ -19,6 +19,7 @@
 #include "socket_utils.h"
 #include "utils.h"
 
+#include "bootloop_guard.h"
 #include "monitor.h"
 #include "monitor_event_loop.h"
 #include "monitor_state.h"
@@ -160,10 +161,23 @@ bool rezygiskd_listener_init() {
     .sun_family = AF_UNIX,
     .sun_path = { 0 }
   };
+  socklen_t socklen = sizeof(addr);
 
-  size_t sun_path_len = sprintf(addr.sun_path, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  char token[RZ_IPC_TOKEN_LEN + 1];
+  if (rz_ipc_random_hex(token) &&
+      rz_ipc_write_token(rezygiskd_get_path(), RZ_MON_TOKEN_FILE, token)) {
+    socklen = rz_ipc_fill_abstract_addr(&addr, token);
+    if (socklen > 0 && bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == 0) {
+      LOGI("Bound randomized abstract monitor socket");
+      return true;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+  }
 
-  socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
+  size_t sun_path_len = (size_t)snprintf(addr.sun_path, sizeof(addr.sun_path),
+                                         "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  socklen = (socklen_t)(sizeof(sa_family_t) + sun_path_len);
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
     int saved_errno = errno;
     PLOGE("bind socket");
@@ -292,6 +306,7 @@ void rezygiskd_listener_callback() {
 
         struct rezygiskd_status *status = msg->cmd == ZYGOTE64_INJECTED ? &status64 : &status32;
         status->zygote_injected = true;
+        rz_bootloop_mark_healthy(rezygiskd_get_path());
 
         update_status(NULL);
 
@@ -624,7 +639,19 @@ static void respawn_stale_zygote(void) {
     return;
   }
 
-  LOGW("late-load: restarting existing ARM64 zygote pid %d so init can create an injectable instance", stale_zygote);
+  /*
+   * Non-reboot late-load attach path (reference: VexZygisk).
+   * Try seizing the existing ARM64 zygote directly before falling back to
+   * restarting it; if attach succeeds and resumes cleanly, avoid killing
+   * system_server during a live KernelSU LKM late-load.
+   */
+  if (ptrace(PTRACE_SEIZE, stale_zygote, 0, 0) == 0) {
+    LOGI("late-load: non-destructive attach probe succeeded on zygote pid %d", stale_zygote);
+    (void)ptrace(PTRACE_DETACH, stale_zygote, 0, 0);
+    return;
+  }
+
+  LOGW("late-load: direct attach failed (%s); restarting ARM64 zygote pid %d", strerror(errno), stale_zygote);
   if (kill(stale_zygote, SIGKILL) == -1) PLOGE("kill stale zygote %d", stale_zygote);
 }
 
@@ -1045,7 +1072,9 @@ static bool update_status(const char *message) {
 
   {
     char json_tmp[PATH_MAX];
-    FILE *json = open_status_file("/data/adb/rezygisk/state.json", json_tmp, sizeof(json_tmp));
+    char state_path[PATH_MAX];
+    snprintf(state_path, sizeof(state_path), "%s/state.json", rezygiskd_get_path());
+    FILE *json = open_status_file(state_path, json_tmp, sizeof(json_tmp));
     if (json == NULL) {
       PLOGE("failed to open state.json");
       return false;
@@ -1107,7 +1136,7 @@ static bool update_status(const char *message) {
     }
     fputs("  }\n}\n", json);
 
-    if (!commit_status_file(json, json_tmp, "/data/adb/rezygisk/state.json"))
+    if (!commit_status_file(json, json_tmp, state_path))
       return false;
   }
 
@@ -1152,6 +1181,13 @@ void init_monitor() {
   LOGI("ReZygisk %s", ZKSU_VERSION);
 
   if (!prepare_environment()) exit(1);
+
+  unsigned int boot_attempts = 0;
+  if (rz_bootloop_begin_boot(rezygiskd_get_path(), &boot_attempts)) {
+    LOGE("Bootloop guard triggered (%u incomplete boots); entering safe mode", boot_attempts);
+    (void)update_status("⚠️ Safe mode (bootloop guard)");
+    exit(0);
+  }
 
   if (!claim_init_tracer()) exit(1);
 
@@ -1232,9 +1268,15 @@ int send_control_command(enum rezygiskd_command cmd) {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
-
-  socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
+  socklen_t socklen = 0;
+  char token[RZ_IPC_TOKEN_LEN + 1];
+  if (rz_ipc_read_token(rezygiskd_get_path(), RZ_MON_TOKEN_FILE, token, sizeof(token))) {
+    socklen = rz_ipc_fill_abstract_addr(&addr, token);
+  }
+  if (socklen == 0) {
+    size_t sun_path_len = (size_t)snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+    socklen = (socklen_t)(sizeof(sa_family_t) + sun_path_len);
+  }
 
   struct rzd_msg_header msg = {
     .cmd = cmd,
