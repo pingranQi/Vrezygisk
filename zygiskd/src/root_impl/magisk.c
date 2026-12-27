@@ -71,23 +71,51 @@ bool magisk_uid_granted_root(uid_t uid) {
 }
 
 bool magisk_uid_should_umount(const char *const process) {
-  /* INFO: PROCESS_NAME_MAX_LEN already has a +1 for NULL */
-  char sqlite_cmd[59 + PROCESS_NAME_MAX_LEN];
-  /* INFO: Find if process string starts with any data in "process" column */
-  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "SELECT 1 FROM denylist WHERE \"%s\" LIKE process || '%%' LIMIT 1", process);
+  if (process == NULL) {
+    LOGE("Refusing NULL process name for Magisk denylist query");
+    return false;
+  }
+
+  /* IPC caller supplies at most PROCESS_NAME_MAX_LEN - 1 bytes. */
+  size_t process_len = strnlen(process, PROCESS_NAME_MAX_LEN);
+  if (process_len == 0 || process_len >= PROCESS_NAME_MAX_LEN) {
+    LOGE("Refusing empty or oversized process name");
+    return false;
+  }
+
+  /*
+   * Magisk's --sqlite CLI accepts SQL text, not bind parameters. Encode the
+   * process as a SQL string literal by doubling single quotes. Use substr()
+   * equality instead of LIKE so '%' and '_' remain ordinary process chars.
+   */
+  char escaped_process[2 * PROCESS_NAME_MAX_LEN];
+  size_t escaped_len = 0;
+  for (size_t i = 0; i < process_len; ++i) {
+    if (process[i] == '\'') escaped_process[escaped_len++] = '\'';
+    escaped_process[escaped_len++] = process[i];
+  }
+  escaped_process[escaped_len] = '\0';
+
+  char sqlite_cmd[sizeof("SELECT 1 FROM denylist WHERE process <> '' AND substr('', 1, length(process)) = process LIMIT 1") + sizeof(escaped_process)];
+  int query_len = snprintf(sqlite_cmd, sizeof(sqlite_cmd),
+      "SELECT 1 FROM denylist WHERE process <> '' AND "
+      "substr('%s', 1, length(process)) = process LIMIT 1",
+      escaped_process);
+  if (query_len < 0 || (size_t)query_len >= sizeof(sqlite_cmd)) {
+    LOGE("Magisk denylist SQL query would be truncated");
+    return false;
+  }
 
   const char *const argv[] = { "magisk", "--sqlite", sqlite_cmd, NULL };
 
-  char result[sizeof("1=1")];
+  char result[32] = { 0 };
   if (!exec_command(result, sizeof(result), (const char *)path_to_magisk, argv)) {
     LOGE("Failed to execute magisk binary: %s", strerror(errno));
-
     return false;
   }
 
   return result[0] != '\0';
 }
-
 enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
   const char *const argv[] = { "magisk", "--sqlite", "select value from strings where key=\"requester\" limit 1", NULL };
 
