@@ -36,14 +36,14 @@
 
 #define ASSURE_SIZE_WRITE(area_name, subarea_name, sent_size, expected_size, return_type)                        \
   if (sent_size != (ssize_t)(expected_size)) {                                                                   \
-    LOGE("Failed to sent " subarea_name " in " area_name ": Expected %zu, got %zd\\n", expected_size, sent_size); \
+    LOGE("Failed to sent " subarea_name " in " area_name ": Expected %zu, got %zd\n", expected_size, sent_size); \
                                                                                                                  \
     return_type;                                                                                                 \
   }
 
 #define ASSURE_SIZE_READ(area_name, subarea_name, sent_size, expected_size, return_type)                         \
   if (sent_size != (ssize_t)(expected_size)) {                                                                   \
-    LOGE("Failed to read " subarea_name " in " area_name ": Expected %zu, got %zd\\n", expected_size, sent_size); \
+    LOGE("Failed to read " subarea_name " in " area_name ": Expected %zu, got %zd\n", expected_size, sent_size); \
                                                                                                                  \
     return_type;                                                                                                 \
   }
