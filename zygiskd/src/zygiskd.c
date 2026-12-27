@@ -483,7 +483,7 @@ void zygiskd_start(char *restrict argv[]) {
     }
 
     /* This daemon exposes root-management operations; only root peers are valid. */
-    struct ucred peer_cred;
+    struct ucred peer_cred = { 0 };
     socklen_t peer_cred_len = sizeof(peer_cred);
     if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED,
                    &peer_cred, &peer_cred_len) == -1 ||
