@@ -9,8 +9,8 @@
 - [ ] `loader/src/ptracer/remote_csoloader.c`: 限制 `DT_STRSZ` 并检查加法溢出；重定位写入前验证目标地址及完整写入范围。
 - [ ] `loader/src/injector/hook.c`: 将容量检查、`g_ctx` 生命周期与 v4 API 操作纳入一致的同步保护，避免 UAF/越界。
 - [ ] `zygiskd/src/zygiskd.c`: 客户端读失败仅关闭当前连接；对敏感 IPC 命令校验 `SO_PEERCRED` 和调用者身份。
-- [ ] `zygiskd/src/utils.c`: 修复 `get_current_attr` 终止符越界；`read_string` 拒绝零容量并保证 NUL 终止。
-- [ ] `loader/src/ptracer/main.c`: `ctl` 校验参数数量；初始化并校验 `rezygisk_info` 后再访问/释放。
+- [x] `zygiskd/src/utils.c`: 修复 `get_current_attr` 终止符越界；`read_string` 拒绝零容量并保证 NUL 终止。
+- [x] `loader/src/ptracer/main.c`: `ctl` 校验参数数量；严格解析 PID/选项；零初始化 `rezygisk_info` 并检查模块数组后再访问/释放。
 
 ## P1 — 高优先级
 
@@ -49,7 +49,7 @@
 - [ ] `module/src/customize.sh`、`late-load.sh`、`rezygisk.sh`: 动态推导 MODDIR；校验版本号；原子恢复备份；目录、属主和 SELinux 上下文处理幂等。
 - [ ] 其他：`daemon.c` 重试计数/完整读写/FD 校验；`zygiskd.c` 处理 DT_UNKNOWN 和 snprintf 截断；`utils.c` 安全字符串复制及 socket 权限窗口；`socket_utils.c` 清理笔误和不可达代码。
 
-## 回归验收
+## 实施记录\n\n- `loader/src/ptracer/main.c`: 严格校验 CLI 参数与十进制 PID；避免缺少 `ctl` 子命令时越界读取；`info` 结构零初始化。\n- `zygiskd/src/utils.c`: 为标量及字符串 IPC 字段处理短读/短写和 `EINTR`；拒绝无效缓冲区与超长字符串；始终写入 NUL；修复 SELinux 属性缓冲区终止符越界。\n- 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。\n\n## 回归验收
 
 - [ ] 每个修复提交至少包含针对性 host 测试或可重复的验证步骤。
 - [ ] 运行 `tests/host/run.sh`。
