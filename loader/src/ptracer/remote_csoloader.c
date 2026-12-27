@@ -880,6 +880,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   if (page_size_long <= 0) {
     LOGE("sysconf(_SC_PAGESIZE) failed");
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -889,6 +890,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   if (fd < 0) {
     PLOGE("open %s", lib_path);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -902,6 +904,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     LOGE("Failed to parse ELF phdrs for %s", lib_path);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -917,6 +920,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -928,6 +932,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -947,6 +952,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -960,6 +966,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -974,6 +981,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -1001,6 +1009,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
   uintptr_t remote_base = (uintptr_t)remote_base_ret;
@@ -1022,6 +1031,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
  #endif
@@ -1074,7 +1084,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           free(phdr);
           close(fd);
 
-          return false;
+          *regs = regs_saved;
+    return false;
         }
 
         /* INFO: Zero-fill the tail of the last page (p_memsz - p_filesz within page). */
@@ -1089,7 +1100,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
             free(phdr);
             close(fd);
 
-            return false;
+            *regs = regs_saved;
+    return false;
           }
 
           free(zeros);
@@ -1114,7 +1126,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           free(phdr);
           close(fd);
 
-          return false;
+          *regs = regs_saved;
+    return false;
         }
       }
     } else {
@@ -1142,7 +1155,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           free(phdr);
           close(fd);
 
-          return false;
+          *regs = regs_saved;
+    return false;
         }
       }
 
@@ -1164,7 +1178,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
           free(phdr);
           close(fd);
 
-          return false;
+          *regs = regs_saved;
+    return false;
         }
       }
     }
@@ -1181,7 +1196,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       cleanup_remote_mapping(pid, regs, syscall_gadget, remote_base, map_size, remote_fd);
       free(phdr);
       close(fd);
-      return false;
+      *regs = regs_saved;
+    return false;
     }
 
     segs[segs_count].addr = seg_page;
@@ -1203,6 +1219,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -1217,7 +1234,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       free(phdr);
       close(fd);
 
-      return false;
+      *regs = regs_saved;
+    return false;
     }
 
     for (size_t i = 0; i < dinfo.needed_count; i++) {
@@ -1240,6 +1258,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
@@ -1262,7 +1281,8 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       free(phdr);
       close(fd);
 
-      return false;
+      *regs = regs_saved;
+    return false;
     }
   }
 
@@ -1275,6 +1295,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     elf_dyn_info_destroy(&dinfo);
     free(phdr);
     close(fd);
+    *regs = regs_saved;
     *regs = regs_saved;
     return false;
   }
@@ -1289,6 +1310,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(phdr);
     close(fd);
 
+    *regs = regs_saved;
     return false;
   }
 
