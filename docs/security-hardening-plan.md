@@ -5,7 +5,7 @@
 ## P0 — 立即修复
 
 - [x] `zygiskd/src/root_impl/magisk.c`: Magisk `--sqlite` CLI 不提供绑定参数接口；改用严格长度校验、单引号双写的 SQL 字符串字面量及 `substr()` 前缀比较，消除 LIKE 通配符歧义并检查 `snprintf` 截断。
-- [ ] `loader/src/common/daemon.c`: 校验 IPC 的 `module_name`，拒绝空值、路径分隔符及 `..`；安全打开 `module.prop`。
+- [x] `loader/src/common/daemon.c`: 校验 IPC 的 `module_name`，拒绝空值、路径分隔符及 `..`；使用 `openat`、`O_NOFOLLOW` 和 `fstat` 安全打开普通文件 `module.prop`。
 - [x] `loader/src/ptracer/remote_csoloader.c`: 限制 `DT_STRSZ` 与 `DT_SYMENT`；验证动态符号字符串终止符、PT_LOAD 区间溢出；REL/RELA 重定位写入前验证目标地址及完整写入宽度。
 - [ ] `loader/src/injector/hook.c`: 将容量检查、`g_ctx` 生命周期与 v4 API 操作纳入一致的同步保护，避免 UAF/越界。
 - [ ] `zygiskd/src/zygiskd.c`: 客户端读失败仅关闭当前连接；对敏感 IPC 命令校验 `SO_PEERCRED` 和调用者身份。
