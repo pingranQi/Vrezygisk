@@ -52,7 +52,7 @@
 ## 实施记录\n\n- `loader/src/ptracer/main.c`: 严格校验 CLI 参数与十进制 PID；避免缺少 `ctl` 子命令时越界读取；`info` 结构零初始化。\n- `zygiskd/src/utils.c`: 为标量及字符串 IPC 字段处理短读/短写和 `EINTR`；拒绝无效缓冲区与超长字符串；始终写入 NUL；修复 SELinux 属性缓冲区终止符越界。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；使用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- `loader/src/ptracer/remote_csoloader.c`: 将 `DT_STRSZ` 限制为 16 MiB，验证 `DT_SYMENT`、动态符号名称 NUL 终止、PT_LOAD 地址范围及 REL/RELA 目标写入宽度；尚未完成完整 ELF 文件区间、GNU hash 遍历和构造函数故障处理审计。
 - `loader/src/common/daemon.c`: 校验 daemon 返回的 module ID，仅允许安全目录名字符并限制长度；通过模块根目录 FD + `openat(O_NOFOLLOW)` 逐级打开，`fstat` 验证 `module.prop` 是普通文件。
 - `zygiskd/src/zygiskd.c`: 接受客户端后校验 `SO_PEERCRED`（有效 PID、UID 0）；客户端 EOF/读取错误仅关闭当前连接并继续服务，拒绝未知 action。
-- `loader/src/injector/hook.c`: 增加全局上下文生命周期锁；API 调用在锁内获取/使用上下文，清理先等待在途 API 结束再清空 `g_ctx`；v4 PLT 注册列表与提交/释放使用同一锁串行化，module ID 解码前做边界检查。
+- `loader/src/injector/hook.c`: 增加全局上下文生命周期锁；API 调用在锁内获取/使用上下文，清理先等待在途 API 结束再清空 `g_ctx`；`pthread_atfork` prepare/parent/child 处理保证 fork 两侧锁状态有效；v4 PLT 注册列表与提交/释放使用同一锁串行化，module ID 解码前做边界检查。
 - `loader/src/ptracer/remote_csoloader.c`: 构造函数调用前验证 DT_INIT/DT_INIT_ARRAY 地址均落在本次映射范围内；拒绝超限/不对齐的 init array；构造函数读失败或执行 fault 时中止加载、恢复寄存器并释放远端映射。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。\n\n## 回归验收
 
 - [ ] 每个修复提交至少包含针对性 host 测试或可重复的验证步骤。
