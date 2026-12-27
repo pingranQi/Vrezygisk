@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <linux/un.h>
 #include <sys/socket.h>
 
@@ -14,6 +17,23 @@
 
 #define SOCKET_FILE_NAME "cp64.sock"
 #define REZYGISKD_MODULES_MAX 4096u
+
+/* Module IDs are directory names, never arbitrary relative paths. */
+static bool valid_module_id(const char *name) {
+  if (!name || !*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+    return false;
+
+  size_t len = strnlen(name, NAME_MAX + 1u);
+  if (len == 0 || len > NAME_MAX) return false;
+
+  for (size_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)name[i];
+    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+          (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.'))
+      return false;
+  }
+  return true;
+}
 
 static int rezygiskd_connect(uint8_t retry) {
   struct sockaddr_un addr = {
@@ -162,21 +182,52 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
       goto info_cleanup;
     }
 
-    char module_path[PATH_MAX];
-    int path_len = snprintf(module_path, sizeof(module_path),
-                            "/data/adb/modules/%s/module.prop", module_name);
-    if (path_len < 0 || (size_t)path_len >= sizeof(module_path)) {
-      LOGE("Module prop path is too long for module name");
+    if (!valid_module_id(module_name)) {
+      LOGE("Rejecting invalid module ID received from daemon");
       free(module_name);
       goto info_cleanup;
     }
 
-    free(module_name);
+    /* Open each path component relative to a trusted directory FD. */
+    int modules_fd = open("/data/adb/modules",
+                           O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (modules_fd == -1) {
+      PLOGE("open /data/adb/modules");
+      free(module_name);
+      goto info_cleanup;
+    }
 
-    FILE *module_prop = fopen(module_path, "r");
+    int module_dir_fd = openat(modules_fd, module_name,
+                               O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    close(modules_fd);
+    if (module_dir_fd == -1) {
+      PLOGE("open module directory for validated module ID");
+      free(module_name);
+      goto info_cleanup;
+    }
+
+    int prop_fd = openat(module_dir_fd, "module.prop",
+                         O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    close(module_dir_fd);
+    if (prop_fd == -1) {
+      PLOGE("open module.prop for validated module ID");
+      free(module_name);
+      goto info_cleanup;
+    }
+
+    struct stat prop_stat;
+    if (fstat(prop_fd, &prop_stat) == -1 || !S_ISREG(prop_stat.st_mode)) {
+      LOGE("module.prop is not a regular file");
+      close(prop_fd);
+      free(module_name);
+      goto info_cleanup;
+    }
+
+    FILE *module_prop = fdopen(prop_fd, "r");
     if (!module_prop) {
-      PLOGE("failed to open module prop file %s", module_path);
-
+      PLOGE("fdopen module.prop");
+      close(prop_fd);
+      free(module_name);
       goto info_cleanup;
     }
 
@@ -188,34 +239,31 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
 
       size_t name_len = strlen(line + strlen("name="));
       if (name_len == 0 || line[name_len + strlen("name=") - 1] != '\n') {
-        LOGE("Invalid module name in %s", module_path);
-
+        LOGE("Invalid module name metadata");
         fclose(module_prop);
-
+        free(module_name);
         goto info_cleanup;
       }
 
       info->modules.modules[i] = strndup(line + strlen("name="), name_len - 1);
       if (info->modules.modules[i] == NULL) {
-        PLOGE("allocate memory for module name from %s", module_path);
-
+        PLOGE("allocate memory for module name metadata");
         fclose(module_prop);
-
+        free(module_name);
         goto info_cleanup;
       }
-
       break;
     }
 
     if (info->modules.modules[i] == NULL) {
-      PLOGE("failed to read module name from %s", module_path);
-
+      PLOGE("failed to read module name metadata");
       fclose(module_prop);
-
+      free(module_name);
       goto info_cleanup;
     }
 
     fclose(module_prop);
+    free(module_name);
 
     continue;
 
