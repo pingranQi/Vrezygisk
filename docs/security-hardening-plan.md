@@ -8,7 +8,7 @@
 - [x] `loader/src/common/daemon.c`: 校验 IPC 的 `module_name`，拒绝空值、路径分隔符及 `..`；使用 `openat`、`O_NOFOLLOW` 和 `fstat` 安全打开普通文件 `module.prop`。
 - [x] `loader/src/ptracer/remote_csoloader.c`: 限制 `DT_STRSZ` 与 `DT_SYMENT`；验证动态符号字符串终止符、PT_LOAD 区间溢出；REL/RELA 重定位写入前验证目标地址及完整写入宽度。
 - [ ] `loader/src/injector/hook.c`: 将容量检查、`g_ctx` 生命周期与 v4 API 操作纳入一致的同步保护，避免 UAF/越界。
-- [ ] `zygiskd/src/zygiskd.c`: 客户端读失败仅关闭当前连接；对敏感 IPC 命令校验 `SO_PEERCRED` 和调用者身份。
+- [x] `zygiskd/src/zygiskd.c`: 客户端读失败仅关闭当前连接；accept 后校验 `SO_PEERCRED`，仅允许 root UID 且 PID 有效的客户端访问守护进程 IPC。
 - [x] `zygiskd/src/utils.c`: 修复 `get_current_attr` 终止符越界；`read_string` 拒绝零容量并保证 NUL 终止。
 - [x] `loader/src/ptracer/main.c`: `ctl` 校验参数数量；严格解析 PID/选项；零初始化 `rezygisk_info` 并检查模块数组后再访问/释放。
 
@@ -49,7 +49,9 @@
 - [ ] `module/src/customize.sh`、`late-load.sh`、`rezygisk.sh`: 动态推导 MODDIR；校验版本号；原子恢复备份；目录、属主和 SELinux 上下文处理幂等。
 - [ ] 其他：`daemon.c` 重试计数/完整读写/FD 校验；`zygiskd.c` 处理 DT_UNKNOWN 和 snprintf 截断；`utils.c` 安全字符串复制及 socket 权限窗口；`socket_utils.c` 清理笔误和不可达代码。
 
-## 实施记录\n\n- `loader/src/ptracer/main.c`: 严格校验 CLI 参数与十进制 PID；避免缺少 `ctl` 子命令时越界读取；`info` 结构零初始化。\n- `zygiskd/src/utils.c`: 为标量及字符串 IPC 字段处理短读/短写和 `EINTR`；拒绝无效缓冲区与超长字符串；始终写入 NUL；修复 SELinux 属性缓冲区终止符越界。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；使用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- `loader/src/ptracer/remote_csoloader.c`: 将 `DT_STRSZ` 限制为 16 MiB，验证 `DT_SYMENT`、动态符号名称 NUL 终止、PT_LOAD 地址范围及 REL/RELA 目标写入宽度；尚未完成完整 ELF 文件区间、GNU hash 遍历和构造函数故障处理审计。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。\n\n## 回归验收
+## 实施记录\n\n- `loader/src/ptracer/main.c`: 严格校验 CLI 参数与十进制 PID；避免缺少 `ctl` 子命令时越界读取；`info` 结构零初始化。\n- `zygiskd/src/utils.c`: 为标量及字符串 IPC 字段处理短读/短写和 `EINTR`；拒绝无效缓冲区与超长字符串；始终写入 NUL；修复 SELinux 属性缓冲区终止符越界。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；使用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- `loader/src/ptracer/remote_csoloader.c`: 将 `DT_STRSZ` 限制为 16 MiB，验证 `DT_SYMENT`、动态符号名称 NUL 终止、PT_LOAD 地址范围及 REL/RELA 目标写入宽度；尚未完成完整 ELF 文件区间、GNU hash 遍历和构造函数故障处理审计。
+- `loader/src/common/daemon.c`: 校验 daemon 返回的 module ID，仅允许安全目录名字符并限制长度；通过模块根目录 FD + `openat(O_NOFOLLOW)` 逐级打开，`fstat` 验证 `module.prop` 是普通文件。
+- `zygiskd/src/zygiskd.c`: 接受客户端后校验 `SO_PEERCRED`（有效 PID、UID 0）；客户端 EOF/读取错误仅关闭当前连接并继续服务，拒绝未知 action。\n- `zygiskd/src/root_impl/magisk.c`: CLI 不支持 bind 参数，使用 SQL 字面量转义，并以 `substr()` 等值比较替代 `LIKE`；用 SQLite 内存库验证普通前缀、`%`/`_` 和单引号输入的查询语义。\n- 以上仅完成对应 P0 子项；P2 IPC 超时、定长协议、命令执行回收与 CLOEXEC 等仍未完成。尚未取得构建/设备回归证据。\n\n## 回归验收
 
 - [ ] 每个修复提交至少包含针对性 host 测试或可重复的验证步骤。
 - [ ] 运行 `tests/host/run.sh`。
