@@ -95,6 +95,8 @@ struct zygisk_context {
 
 /* INFO: Current context */
 static struct zygisk_context *g_ctx = NULL;
+/* Serialize API entry against context teardown; protects g_ctx lifetime. */
+static pthread_mutex_t g_ctx_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* INFO: Helper macros for flags */
 #define FLAG_SET(ctx, f) ((ctx)->flags |= (1u << (f)))
@@ -215,7 +217,11 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
 */
 static bool sync_art_pages(void);
 DCL_HOOK_FUNC(int, fork) {
-  if (g_ctx && g_ctx->pid >= 0) return g_ctx->pid;
+  pthread_mutex_lock(&g_ctx_lock);
+  struct zygisk_context *ctx = g_ctx;
+  int cached_pid = ctx ? ctx->pid : -1;
+  pthread_mutex_unlock(&g_ctx_lock);
+  if (cached_pid >= 0) return cached_pid;
 
   /* INFO: Sync ART pages so the forked child doesn't inherit stale pages */
   sync_art_pages();
@@ -818,48 +824,101 @@ static void initialize_jni_hook(void) {
 
 /* INFO: Module registration and API functions */
 static void api_plt_hook_register(const char *regex, const char *symbol, void *fn, void **backup) {
-  if (!g_ctx || !regex || !symbol || !fn || g_ctx->register_info_count >= MAX_REGISTER_INFO) return;
+  pthread_mutex_lock(&g_ctx_lock);
+  struct zygisk_context *ctx = g_ctx;
+  if (!ctx || !regex || !symbol || !fn) {
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
+
+  pthread_mutex_lock(&ctx->hook_info_lock);
+  if (ctx->register_info_count >= MAX_REGISTER_INFO) {
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
   regex_t re;
-  if (regcomp(&re, regex, REG_NOSUB) != 0) return;
+  if (regcomp(&re, regex, REG_NOSUB) != 0) {
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
-  pthread_mutex_lock(&g_ctx->hook_info_lock);
+  char *symbol_copy = strdup(symbol);
+  if (!symbol_copy) {
+    regfree(&re);
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
-  g_ctx->register_info[g_ctx->register_info_count].regex = re;
-  g_ctx->register_info[g_ctx->register_info_count].symbol = strdup(symbol);
-  g_ctx->register_info[g_ctx->register_info_count].callback = fn;
-  g_ctx->register_info[g_ctx->register_info_count].backup = backup;
-  g_ctx->register_info_count++;
-
-  pthread_mutex_unlock(&g_ctx->hook_info_lock);
+  size_t index = ctx->register_info_count++;
+  ctx->register_info[index].regex = re;
+  ctx->register_info[index].symbol = symbol_copy;
+  ctx->register_info[index].callback = fn;
+  ctx->register_info[index].backup = backup;
+  pthread_mutex_unlock(&ctx->hook_info_lock);
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static void api_plt_hook_exclude(const char *regex, const char *symbol) {
-  if (!g_ctx || !regex || g_ctx->ignore_info_count >= MAX_IGNORE_INFO) return;
+  pthread_mutex_lock(&g_ctx_lock);
+  struct zygisk_context *ctx = g_ctx;
+  if (!ctx || !regex) {
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
+
+  pthread_mutex_lock(&ctx->hook_info_lock);
+  if (ctx->ignore_info_count >= MAX_IGNORE_INFO) {
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
   regex_t re;
-  if (regcomp(&re, regex, REG_NOSUB) != 0) return;
+  if (regcomp(&re, regex, REG_NOSUB) != 0) {
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
-  pthread_mutex_lock(&g_ctx->hook_info_lock);
+  char *symbol_copy = symbol ? strdup(symbol) : NULL;
+  if (symbol && !symbol_copy) {
+    regfree(&re);
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
-  g_ctx->ignore_info[g_ctx->ignore_info_count].regex = re;
-  g_ctx->ignore_info[g_ctx->ignore_info_count].symbol = symbol ? strdup(symbol) : NULL;
-  g_ctx->ignore_info_count++;
-
-  pthread_mutex_unlock(&g_ctx->hook_info_lock);
+  size_t index = ctx->ignore_info_count++;
+  ctx->ignore_info[index].regex = re;
+  ctx->ignore_info[index].symbol = symbol_copy;
+  pthread_mutex_unlock(&ctx->hook_info_lock);
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static bool api_plt_hook_commit(void) {
-  if (!g_ctx || g_ctx->register_info_count == 0) return false;
+  pthread_mutex_lock(&g_ctx_lock);
+  struct zygisk_context *ctx = g_ctx;
+  if (!ctx) {
+    pthread_mutex_unlock(&g_ctx_lock);
+    return false;
+  }
 
-  pthread_mutex_lock(&g_ctx->hook_info_lock);
+  pthread_mutex_lock(&ctx->hook_info_lock);
+  if (ctx->register_info_count == 0) {
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
+    return false;
+  }
 
   struct maps_info *map_infos = get_loaded_libraries();
   if (!map_infos) {
     LOGE("Failed to scan maps for self");
-
-    pthread_mutex_unlock(&g_ctx->hook_info_lock);
-
+    pthread_mutex_unlock(&ctx->hook_info_lock);
+    pthread_mutex_unlock(&g_ctx_lock);
     return false;
   }
 
@@ -868,56 +927,54 @@ static bool api_plt_hook_commit(void) {
     struct map_entry *map = &map_infos->maps[i];
     if (map->offset != 0 || !map->is_private || !(map->perms & PROT_READ)) continue;
 
-    for (size_t r = 0; r < g_ctx->register_info_count; r++) {
-      struct register_info *reg = &g_ctx->register_info[r];
+    for (size_t r = 0; r < ctx->register_info_count; r++) {
+      struct register_info *reg = &ctx->register_info[r];
       if (regexec(&reg->regex, map->path, 0, NULL, 0) != 0) continue;
 
       bool ignored = false;
-      for (size_t ig = 0; ig < g_ctx->ignore_info_count; ig++) {
-        struct ignore_info *ign = &g_ctx->ignore_info[ig];
+      for (size_t ig = 0; ig < ctx->ignore_info_count; ig++) {
+        struct ignore_info *ign = &ctx->ignore_info[ig];
         if (regexec(&ign->regex, map->path, 0, NULL, 0) != 0) continue;
         if (ign->symbol && strcmp(ign->symbol, reg->symbol) != 0) continue;
-
         ignored = true;
-
         break;
       }
 
       if (!ignored && !plti_add_hook(&plti_ctx, map->path, reg->symbol, reg->callback, reg->backup)) {
         LOGE("Failed to register PLT hook for %s in %s", reg->symbol, map->path);
-
         any_failed = true;
       }
     }
   }
 
   free_maps(map_infos);
-
-  /* INFO: Clear register_info and ignore_info */
-  for (size_t i = 0; i < g_ctx->register_info_count; i++) {
-    regfree(&g_ctx->register_info[i].regex);
-    free(g_ctx->register_info[i].symbol);
+  for (size_t i = 0; i < ctx->register_info_count; i++) {
+    regfree(&ctx->register_info[i].regex);
+    free(ctx->register_info[i].symbol);
   }
-  g_ctx->register_info_count = 0;
-
-  for (size_t i = 0; i < g_ctx->ignore_info_count; i++) {
-    regfree(&g_ctx->ignore_info[i].regex);
-    free(g_ctx->ignore_info[i].symbol);
+  ctx->register_info_count = 0;
+  for (size_t i = 0; i < ctx->ignore_info_count; i++) {
+    regfree(&ctx->ignore_info[i].regex);
+    free(ctx->ignore_info[i].symbol);
   }
-  g_ctx->ignore_info_count = 0;
+  ctx->ignore_info_count = 0;
 
-  pthread_mutex_unlock(&g_ctx->hook_info_lock);
-
+  pthread_mutex_unlock(&ctx->hook_info_lock);
+  pthread_mutex_unlock(&g_ctx_lock);
   return !any_failed;
 }
 
 static void api_plt_hook_register_v4(dev_t dev, ino_t inode, const char *symbol, void *fn, void **backup) {
-  if (!g_ctx || !symbol || !fn) return;
+  pthread_mutex_lock(&g_ctx_lock);
+  if (!g_ctx || !symbol || !fn) {
+    pthread_mutex_unlock(&g_ctx_lock);
+    return;
+  }
 
   struct maps_info *maps = get_loaded_libraries();
   if (!maps) {
     LOGE("Failed to scan maps for plt_hook_register_v4");
-
+    pthread_mutex_unlock(&g_ctx_lock);
     return;
   }
 
@@ -926,80 +983,74 @@ static void api_plt_hook_register_v4(dev_t dev, ino_t inode, const char *symbol,
   for (size_t i = 0; i < maps->length; i++) {
     struct map_entry *entry = &maps->maps[i];
     if (entry->dev != dev || entry->inode != inode) continue;
-
     lib_start = entry->start;
     lib_path = entry->path;
-
     break;
   }
 
   if (!lib_path) {
     LOGE("Failed to find library with dev %zu and inode %zu for hook %s", (size_t)dev, (size_t)inode, symbol);
-
     free_maps(maps);
-
+    pthread_mutex_unlock(&g_ctx_lock);
     return;
   }
 
   char *lib_path_copy = strdup(lib_path);
   if (!lib_path_copy) {
     LOGE("Failed to duplicate library path for hook %s: %s", symbol, lib_path);
-
     free_maps(maps);
-
+    pthread_mutex_unlock(&g_ctx_lock);
     return;
   }
-
   free_maps(maps);
 
   if (!plti_add_manual_lib(&plti_ctx, lib_path_copy, lib_start)) {
     LOGE("Failed to add manual library for hook %s: %s", symbol, lib_path_copy);
-
     free(lib_path_copy);
-
+    pthread_mutex_unlock(&g_ctx_lock);
     return;
   }
 
   char *symbol_copy = strdup(symbol);
   if (!symbol_copy) {
     LOGE("Failed to duplicate symbol name for hook %s in %s", symbol, lib_path_copy);
-
     free(lib_path_copy);
-
+    pthread_mutex_unlock(&g_ctx_lock);
     return;
   }
 
   if (!plt_hook_list_add(lib_path_copy, symbol_copy, fn, backup)) {
     LOGE("Failed to add plt_hook entry for %s in %s", symbol, lib_path_copy);
-
     free(lib_path_copy);
     free(symbol_copy);
-
-    return;
   }
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static void api_exempt_fd(int fd) {
-  if (!g_ctx) return;
-
-  if (FLAG_GET(g_ctx, POST_SPECIALIZE) || FLAG_GET(g_ctx, SKIP_FD_SANITIZATION)) return;
-  if (!FLAG_GET(g_ctx, APP_FORK_AND_SPECIALIZE)) return;
-  if (g_ctx->exempted_fds_count >= MAX_EXEMPTED_FDS) return;
-
-  g_ctx->exempted_fds[g_ctx->exempted_fds_count++] = fd;
-
-  return;
+  pthread_mutex_lock(&g_ctx_lock);
+  struct zygisk_context *ctx = g_ctx;
+  if (ctx && !FLAG_GET(ctx, POST_SPECIALIZE) &&
+      !FLAG_GET(ctx, SKIP_FD_SANITIZATION) &&
+      FLAG_GET(ctx, APP_FORK_AND_SPECIALIZE) &&
+      ctx->exempted_fds_count < MAX_EXEMPTED_FDS) {
+    ctx->exempted_fds[ctx->exempted_fds_count++] = fd;
+  }
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static bool api_plt_hook_commit_v4(void) {
-  if (!g_ctx) return false;
+  pthread_mutex_lock(&g_ctx_lock);
+  if (!g_ctx) {
+    pthread_mutex_unlock(&g_ctx_lock);
+    return false;
+  }
 
   bool any_failed = false;
   for (size_t i = 0; i < plt_hook_list_count; i++) {
     struct plt_hook_entry *entry = &plt_hook_list[i];
     if (!plti_add_hook(&plti_ctx, entry->lib_path, entry->symbol, entry->new_func, entry->backup)) {
       LOGE("Failed to register plt_hook \"%s\" in %s with PLTI", entry->symbol, entry->lib_path);
-
       any_failed = true;
     }
   }
@@ -1009,12 +1060,12 @@ static bool api_plt_hook_commit_v4(void) {
       free((void *)plt_hook_list[i].lib_path);
       free((void *)plt_hook_list[i].symbol);
     }
-
     free(plt_hook_list);
     plt_hook_list = NULL;
     plt_hook_list_count = 0;
   }
 
+  pthread_mutex_unlock(&g_ctx_lock);
   return !any_failed;
 }
 
@@ -1227,7 +1278,9 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
 
 static void rz_fork_post(struct zygisk_context *ctx __attribute__((unused))) {
   sigmask(SIG_UNBLOCK, SIGCHLD);
+  pthread_mutex_lock(&g_ctx_lock);
   g_ctx = NULL;
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static bool load_modules_only(void) {
@@ -1510,7 +1563,9 @@ static void rz_app_specialize_post(struct zygisk_context *ctx) {
 
   /* INFO: Allow the process name string to be released */
   (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->nice_name, ctx->process);
-  g_ctx = NULL;
+  pthread_mutex_lock(&g_ctx_lock);
+  if (g_ctx == ctx) g_ctx = NULL;
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
@@ -1577,11 +1632,16 @@ static void rz_init(struct zygisk_context *ctx, JNIEnv *env, void *args) {
   ctx->pid = -1;
   pthread_mutex_init(&ctx->hook_info_lock, NULL);
 
+  pthread_mutex_lock(&g_ctx_lock);
   g_ctx = ctx;
+  pthread_mutex_unlock(&g_ctx_lock);
 }
 
 static void rz_cleanup(struct zygisk_context *ctx) {
-  g_ctx = NULL;
+  /* Wait for in-flight API calls before invalidating or destroying ctx. */
+  pthread_mutex_lock(&g_ctx_lock);
+  if (g_ctx == ctx) g_ctx = NULL;
+  pthread_mutex_unlock(&g_ctx_lock);
 
   if (!is_zygote_child(ctx)) return;
 
