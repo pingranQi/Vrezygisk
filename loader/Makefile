@@ -43,8 +43,10 @@ CSOLOADER_LIB = $(BUILD_DIR)/obj/$(BUILD_TYPE)/csoloader/$(ARCH)/libcsoloader.a
 LIBCOMMON = $(OBJ_DIR)/libcommon.a
 LIBZYGISK = $(OBJ_DIR)/libzygisk.so
 LIBPTRACE = $(OBJ_DIR)/libzygisk_ptrace.so
+LIBSYSBRIDGE = $(OBJ_DIR)/libsys_bridge.so
 LIBZYGISK_STRIPPED = $(OBJ_DIR)/stripped/libzygisk.so
 LIBPTRACE_STRIPPED = $(OBJ_DIR)/stripped/libzygisk_ptrace.so
+LIBSYSBRIDGE_STRIPPED = $(OBJ_DIR)/stripped/libsys_bridge.so
 
 PLTI_DIR = src/external/plti
 CSOLOADER_DIR = src/external/csoloader
@@ -62,7 +64,7 @@ all:
 	@mkdir -p $(OBJ_ROOT)
 	@touch $(OBJ_ROOT)/.done
 
-arch: $(LIBZYGISK_STRIPPED) $(LIBPTRACE_STRIPPED)
+arch: $(LIBZYGISK_STRIPPED) $(LIBPTRACE_STRIPPED) $(LIBSYSBRIDGE_STRIPPED)
 
 clean:
 	rm -rf $(BUILD_DIR)/obj/$(BUILD_TYPE)/loader
@@ -113,6 +115,21 @@ $(LIBPTRACE): $(PTRACER_OBJS) $(LIBCOMMON)
 		$(PTRACER_OBJS) $(LIBCOMMON) -llog -lm -o $@
 
 $(LIBZYGISK_STRIPPED): $(LIBZYGISK)
+	@mkdir -p $(dir $@)
+	cp $< $@
+	$(STRIP) --strip-all $@
+
+$(OBJ_DIR)/sys_bridge/sys_bridge.o: src/sys_bridge/sys_bridge.c src/sys_bridge/sys_bridge.h
+	@mkdir -p $(dir $@)
+	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
+		-Isrc/sys_bridge -fPIC -c $< -o $@
+
+$(LIBSYSBRIDGE): $(OBJ_DIR)/sys_bridge/sys_bridge.o
+	@mkdir -p $(dir $@)
+	$(CC_ARCH) -fPIC -shared -Wl,-soname,libsys_bridge.so \
+		$(COMMON_LDFLAGS) $(TYPE_LDFLAGS) $< -o $@
+
+$(LIBSYSBRIDGE_STRIPPED): $(LIBSYSBRIDGE)
 	@mkdir -p $(dir $@)
 	cp $< $@
 	$(STRIP) --strip-all $@
