@@ -20,13 +20,23 @@ static int rezygiskd_connect(uint8_t retry) {
     .sun_family = AF_UNIX,
     .sun_path = { 0 }
   };
-  _Static_assert(sizeof(TMP_PATH "/" SOCKET_FILE_NAME) <= sizeof(addr.sun_path),
-                 "daemon socket path does not fit sockaddr_un.sun_path");
-  int path_len = snprintf(addr.sun_path, sizeof(addr.sun_path),
-                          "%s/%s", TMP_PATH, SOCKET_FILE_NAME);
-  if (path_len < 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
-    LOGE("Daemon socket path does not fit sockaddr_un.sun_path");
-    return -1;
+  socklen_t addr_len = sizeof(addr);
+  char token[65] = { 0 };
+  if (rz_ipc_read_token(TMP_PATH, RZ_CP_TOKEN_FILE, token, sizeof(token))) {
+    addr_len = rz_ipc_fill_abstract_addr(&addr, token);
+    if (addr_len == 0) {
+      LOGE("Failed to build abstract daemon socket address");
+      return -1;
+    }
+  } else {
+    _Static_assert(sizeof(TMP_PATH "/" SOCKET_FILE_NAME) <= sizeof(addr.sun_path),
+                   "daemon socket path does not fit sockaddr_un.sun_path");
+    int path_len = snprintf(addr.sun_path, sizeof(addr.sun_path),
+                            "%s/%s", TMP_PATH, SOCKET_FILE_NAME);
+    if (path_len < 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
+      LOGE("Daemon socket path does not fit sockaddr_un.sun_path");
+      return -1;
+    }
   }
 
   retry++;
@@ -38,7 +48,7 @@ static int rezygiskd_connect(uint8_t retry) {
       return -1;
     }
 
-    int ret = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    int ret = connect(fd, (struct sockaddr *)&addr, addr_len);
     if (ret == -1) {
       PLOGE("connect (retry: %d)", retry);
 
