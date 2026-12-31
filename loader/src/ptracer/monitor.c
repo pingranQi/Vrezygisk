@@ -540,6 +540,7 @@ static bool ensure_daemon_created(bool is_64bit) {
       LOGW("64-bit Zygote restarted too many times, stop injecting");    \
       tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
       monitor_stop_reason = "64-bit Zygote crashed";                     \
+      update_status(NULL);                                      \
       ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
       break;                                                             \
     }                                                                     \
@@ -547,6 +548,7 @@ static bool ensure_daemon_created(bool is_64bit) {
       LOGW("ReZygiskd 64-bit not running, stop injecting");              \
       tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);                                          \
       monitor_stop_reason = "ReZygiskd not running";                     \
+      update_status(NULL);                                      \
       ptrace(PTRACE_INTERRUPT, 1, 0, 0);                                 \
       break;                                                             \
     }                                                                     \
