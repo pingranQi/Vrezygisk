@@ -481,7 +481,7 @@ bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
     if (complete) {
       if (fcntl(hide_memfd, F_ADD_SEALS,
                 F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) == -1) {
-        PLOGW("anonymous memory: seal executable backing memfd");
+        LOGW("anonymous memory: seal executable backing memfd: %s", strerror(errno));
       }
     }
     close(hide_memfd);
