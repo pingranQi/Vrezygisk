@@ -42,7 +42,17 @@ MEOW_WHEEL_NAMESPACE_CFLAGS = -Dparse_mountinfo=mw_parse_mountinfo \
                                -Dwrite_uint32_t=mw_write_uint32_t -Dread_uint32_t=mw_read_uint32_t \
                                -Dwrite_uint8_t=mw_write_uint8_t -Dread_uint8_t=mw_read_uint8_t \
                                -Dparse_maps=mw_parse_maps -Dfree_maps=mw_free_maps \
-                               -Dwrite_loop=mw_write_loop -Dread_loop=mw_read_loop
+                               -Dwrite_loop=mw_write_loop -Dread_loop=mw_read_loop \
+                               -DElfHash=mw_ElfHash -DGnuHash=mw_GnuHash \
+                               -DoffsetOf_char=mw_offsetOf_char \
+                               -DoffsetOf_Shdr=mw_offsetOf_Shdr \
+                               -DoffsetOf_Sym=mw_offsetOf_Sym \
+                               -DoffsetOf_Word=mw_offsetOf_Word \
+                               -Ddl_cb=mw_dl_cb -D_find_module_base=mw_find_module_base \
+                               -Dcalculate_valid_symtabs_amount=mw_calculate_valid_symtabs_amount \
+                               -D_load_symtabs=mw_load_symtabs \
+                               -D__riscv_hwprobe=mw___riscv_hwprobe \
+                               -DgetSymbValueByPrefix=mw_getSymbValueByPrefix
 MEOW_WHEEL_CFLAGS = -std=c18 -D_GNU_SOURCE -DIS_ZYGISK_LIB -fPIC -fvisibility=hidden \
                     -Wpedantic -Wall -Wextra -Werror -Wformat -Wuninitialized -Wshadow \
                     -Wno-unused-function -Wno-unused-parameter \
