@@ -9,10 +9,10 @@ OBJ_DIR = $(OBJ_ROOT)/$(ARCH)
 ZKSU_VERSION ?= $(VER_NAME)-$(VER_CODE)-$(COMMIT_HASH)-$(BUILD_TYPE)
 
 ifeq ($(BUILD_TYPE),release)
-	TYPE_CFLAGS = -O3 -ffast-math -flto -Wno-unused -Wno-unused-parameter       \
+	TYPE_CFLAGS = -Os -fno-ident -flto -Wno-unused -Wno-unused-parameter       \
 				  -fvisibility=hidden -fvisibility-inlines-hidden -fno-unwind-tables \
 				  -fno-asynchronous-unwind-tables -DNDEBUG
-	TYPE_LDFLAGS = -Wl,--exclude-libs,ALL -Wl,--strip-all -flto
+	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--exclude-libs,ALL -Wl,--strip-all -flto
 else
 	TYPE_CFLAGS = -g -O0
 	TYPE_LDFLAGS =
