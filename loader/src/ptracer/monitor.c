@@ -172,6 +172,8 @@ static void monitor_events_loop(void) {
 }
 
 static pid_t monitor_parent_pid(pid_t pid);
+static void quiescence_timer_callback(void);
+static void zygote_death_callback(void);
 
 /* Optional pidfd/timerfd-assisted detach for the quiescent system. */
 static int quiescence_timer_fd = -1;
@@ -315,7 +317,7 @@ static void reattach_init_after_idle(void) {
     return;
   }
 
-  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_IDLE_REATTACH);
   status64.zygote_injected = false;
   status64.zygote_pid = -1;
   monitor_stop_reason = NULL;
