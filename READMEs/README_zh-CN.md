@@ -76,7 +76,7 @@ Monitor 启动后先接管 init，再扫描 init 的直接子进程，找到 PID
 
 ## Zygisk 模块列表与日志策略
 
-Root 管理器的模块描述会显示 64 位 daemon 上报的 Zygisk 模块 ID，并与 Monitor / 注入状态一起动态更新。
+Root 管理器的模块描述会按普通 Zygisk 模块（`Zygisk: ...`）与 ZN 模块（`ZN: ...`，依据模块目录是否存在 `zn_modules.txt`）分组显示，并与 Monitor / 注入状态一起动态更新。
 
 Native 日志采用 Debug / Release 分级：Debug 保留详细 logcat 诊断；Release 编译时移除全部 native 日志级别。运行状态通过模块卡片和 `/data/adb/rezygisk/state.json` 查看。
 

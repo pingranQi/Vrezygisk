@@ -12,6 +12,7 @@
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -161,7 +162,15 @@ bool rezygiskd_listener_init() {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = sprintf(addr.sun_path, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  int sun_path_n = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  if (sun_path_n <= 0 || (size_t)sun_path_n >= sizeof(addr.sun_path)) {
+    LOGE("monitor socket path too long");
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
+    errno = ENAMETOOLONG;
+    return false;
+  }
+  size_t sun_path_len = (size_t)sun_path_n;
 
   socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
@@ -486,8 +495,12 @@ static bool ensure_daemon_created(bool is_64bit) {
   }
 
   if (pid == 0) {
-    char daemon_name[PATH_MAX] = "./bin/zygiskd";
-    strcat(daemon_name, is_64bit ? "64" : "32");
+    char daemon_name[PATH_MAX];
+    int dn_n = snprintf(daemon_name, sizeof(daemon_name), "./bin/zygiskd%s", is_64bit ? "64" : "32");
+    if (dn_n <= 0 || (size_t)dn_n >= sizeof(daemon_name)) {
+      LOGE("daemon path truncated");
+      exit(1);
+    }
 
     execl(daemon_name, daemon_name, NULL);
 
@@ -833,7 +846,7 @@ void sigchld_listener_callback() {
 
                 if (p == 0) {
                   char pid_str[32];
-                  sprintf(pid_str, "%d", pid);
+                  snprintf(pid_str, sizeof(pid_str), "%d", pid);
 
                   LOGI("exec tracer command: %s trace %s", tracer, pid_str);
 
@@ -920,24 +933,53 @@ static void append_text(char *dst, size_t cap, const char *src) {
   dst[used] = '\0';
 }
 
-/* Module IDs are received from the daemon and shown on the root-manager card. */
+static bool module_has_zn_manifest(const char *id) {
+  if (id == NULL || id[0] == '\0' || strchr(id, '/') != NULL ||
+      strcmp(id, ".") == 0 || strcmp(id, "..") == 0) {
+    return false;
+  }
+  char path[PATH_MAX];
+  int n = snprintf(path, sizeof(path), "/data/adb/modules/%s/zn_modules.txt", id);
+  if (n <= 0 || (size_t)n >= sizeof(path)) return false;
+  struct stat st;
+  return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* Module IDs are grouped into regular Zygisk modules and ZN modules on the module card. */
 static void build_module_text(char *dst, size_t cap) {
   dst[0] = '\0';
   if (environment_information64.modules == NULL || environment_information64.modules_len == 0) return;
 
-  append_text(dst, cap, "Modules: ");
-  bool first = true;
+  char zygisk_list[512] = "";
+  char zn_list[512] = "";
+  bool first_zygisk = true;
+  bool first_zn = true;
+
   for (uint32_t i = 0; i < environment_information64.modules_len; i++) {
     const char *name = environment_information64.modules[i];
     if (name == NULL || name[0] == '\0') continue;
 
-    if (!first) append_text(dst, cap, ", ");
-    append_text(dst, cap, name);
-    first = false;
+    if (module_has_zn_manifest(name)) {
+      if (!first_zn) append_text(zn_list, sizeof(zn_list), ", ");
+      append_text(zn_list, sizeof(zn_list), name);
+      first_zn = false;
+    } else {
+      if (!first_zygisk) append_text(zygisk_list, sizeof(zygisk_list), ", ");
+      append_text(zygisk_list, sizeof(zygisk_list), name);
+      first_zygisk = false;
+    }
   }
 
-  if (first) dst[0] = '\0';
-  else append_text(dst, cap, " · ");
+  if (!first_zygisk) {
+    append_text(dst, cap, "Zygisk: ");
+    append_text(dst, cap, zygisk_list);
+    append_text(dst, cap, " · ");
+  }
+  if (!first_zn) {
+    append_text(dst, cap, "ZN: ");
+    append_text(dst, cap, zn_list);
+    append_text(dst, cap, " · ");
+  }
 }
 
 #define WRITE_STATUS_ABI(suffix)                                                     \

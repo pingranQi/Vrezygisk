@@ -92,3 +92,15 @@ else
     -o "$TMP_DIR/test_resource_lifecycle"
   "$TMP_DIR/test_resource_lifecycle"
 fi
+
+# P1: ZN API v4, zn_modules.txt parser, and HyperOS Runtime v1 registry.
+if "$CC_BIN" $CFLAGS -fsanitize=address,undefined -I"$ROOT_DIR/loader/src/include" \
+  "$ROOT_DIR/loader/src/common/zn_runtime.c" \
+  "$ROOT_DIR/tests/host/test_zn_runtime.c" -o "$TMP_DIR/test_zn_runtime" 2>/dev/null; then
+  ASAN_OPTIONS=detect_leaks=1 "$TMP_DIR/test_zn_runtime"
+else
+  echo "ASan/UBSan unavailable for zn_runtime tests; using strict build" >&2
+  build_and_run test_zn_runtime -I"$ROOT_DIR/loader/src/include" \
+    "$ROOT_DIR/loader/src/common/zn_runtime.c" \
+    "$ROOT_DIR/tests/host/test_zn_runtime.c"
+fi

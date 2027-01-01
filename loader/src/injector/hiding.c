@@ -332,6 +332,7 @@ static bool hide_one_map(const struct hide_target *target) {
   }
 
   bool original_made_readable = false;
+  bool copy_writable = true;
   if (target->made_readable) {
     if (mprotect(target->start, target->size, target->perms | PROT_READ) == -1) {
       PLOGE("anonymous memory: make %s readable", target->path);
@@ -383,7 +384,9 @@ static bool hide_one_map(const struct hide_target *target) {
     memcpy(file_copy, copy, target->size);
     if (mprotect(file_copy, target->size, target->perms) == -1) {
       PLOGE("anonymous memory: set memfd permissions for %s", target->path);
+      memset(file_copy, 0, target->size);
       munmap(file_copy, target->size);
+      (void)ftruncate(fd, offset);
       goto cleanup;
     }
 
@@ -393,6 +396,7 @@ static bool hide_one_map(const struct hide_target *target) {
                MREMAP_MAYMOVE | MREMAP_FIXED, target->start) == MAP_FAILED) {
       PLOGE("anonymous memory: replace executable mapping for %s", target->path);
       munmap(file_copy, target->size);
+      (void)ftruncate(fd, offset);
       goto cleanup;
     }
 
@@ -403,6 +407,8 @@ static bool hide_one_map(const struct hide_target *target) {
     LOGD("anonymous memory: hid executable mapping %s with memfd fallback", target->path);
     return true;
   }
+
+  copy_writable = (target->perms & PROT_WRITE) != 0;
 
   if (target->perms & PROT_EXEC)
     __builtin___clear_cache((char *)copy, (char *)copy + target->size);
@@ -422,6 +428,7 @@ static bool hide_one_map(const struct hide_target *target) {
   return true;
 
 cleanup:
+  if (copy_writable) memset(copy, 0, target->size);
   munmap(copy, target->size);
   if (original_made_readable &&
       mprotect(target->start, target->size, target->perms) == -1)
