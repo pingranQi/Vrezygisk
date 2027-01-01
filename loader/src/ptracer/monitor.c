@@ -213,14 +213,14 @@ static bool setup_idle_detach(void) {
     return false;
   }
   if (errno != ENOENT) {
-    PLOGW("check idle-detach disable marker");
+    LOGW("check idle-detach disable marker failed: %s", strerror(errno));
     return false;
   }
 
   /* Check support once; unsupported kernels retain the original always-attached mode. */
   int probe_fd = sys_pidfd_open(getpid());
   if (probe_fd < 0) {
-    PLOGW("pidfd_open unavailable; idle-detach disabled");
+    LOGW("pidfd_open unavailable; idle-detach disabled: %s", strerror(errno));
     return false;
   }
   close(probe_fd);
@@ -261,8 +261,8 @@ static bool enter_idle_state(void) {
 
   int pidfd = sys_pidfd_open(status64.zygote_pid);
   if (pidfd < 0) {
-    PLOGW("pidfd_open Zygote %d; keeping init attached",
-          status64.zygote_pid);
+    LOGW("pidfd_open Zygote %d failed; keeping init attached: %s",
+         status64.zygote_pid, strerror(errno));
     return false;
   }
   status64.zygote_pidfd = pidfd;
