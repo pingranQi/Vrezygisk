@@ -547,7 +547,7 @@ static bool ensure_daemon_created(bool is_64bit) {
   }
 
 #define PRE_INJECT_64                                                   \
-  if (zygote_program_is_monitored(program)) {                          \
+  if (zygote_program_is_primary(program)) {                            \
     tracer = "./bin/zygisk-ptrace64";                                    \
     if (should_stop_inject64()) {                                        \
       LOGW("64-bit Zygote restarted too many times, stop injecting");    \
