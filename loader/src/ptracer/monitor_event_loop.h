@@ -28,6 +28,8 @@ int monitor_event_loop_init(struct monitor_event_loop *loop);
 int monitor_event_loop_register(struct monitor_event_loop *loop,
                                 monitor_event_callback_t callback,
                                 int fd, uint32_t events);
+/* Remove a registered descriptor before closing it or allowing fd reuse. */
+int monitor_event_loop_unregister(struct monitor_event_loop *loop, int fd);
 int monitor_event_loop_run(struct monitor_event_loop *loop);
 void monitor_event_loop_stop(struct monitor_event_loop *loop);
 void monitor_event_loop_destroy(struct monitor_event_loop *loop);
