@@ -3,6 +3,6 @@ name=${moduleName}
 version=${versionName}
 versionCode=${versionCode}
 author=The PerformanC Organization
-description=ReZygisk is a standalone Zygisk implementation for ARM64 Android. Supports KernelSU, APatch and Magisk.
+description=ReZygisk is a standalone ARM64 Zygisk implementation for KernelSU, APatch and Magisk. Groups loaded modules as Zygisk and ZN.
 updateJson=https://raw.githubusercontent.com/pingranQi/Vrezygisk/main/update.json
 managedFeatures=kernel_umount
