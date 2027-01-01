@@ -19,6 +19,10 @@
 #undef SYS_mmap
 #define SYS_mmap LP_SELECT(__NR_mmap2, __NR_mmap)
 
+#ifndef MFD_CLOEXEC
+  #define MFD_CLOEXEC 0x0001U
+#endif
+
 #include "socket_utils.h"
 
 #ifndef DT_INIT
@@ -777,6 +781,121 @@ static void run_init_functions(int pid, struct user_regs_struct *regs,
 }
 
 
+/*
+ * Create a memfd in the target process and copy the locally opened ELF into it.
+ * This is used when the target mount namespace cannot resolve the module path.
+ */
+static long remote_memfd_from_local(int pid, struct user_regs_struct *regs,
+                                    uintptr_t syscall_gadget, int local_fd,
+                                    size_t page_size) {
+#if defined(SYS_memfd_create) && defined(SYS_write) && defined(SYS_mmap) && defined(SYS_munmap) && defined(SYS_lseek)
+  const char name[] = "rezygisk";
+  long args[6] = {0};
+  long remote_fd = -1;
+  uintptr_t scratch = 0;
+  long result = -1;
+  char buffer[4096];
+  off_t offset = 0;
+
+  if (local_fd < 0 || page_size == 0 || regs->REG_SP < 128) {
+    LOGE("Invalid local fd, stack pointer, or page size for memfd fallback");
+    return -1;
+  }
+
+  uintptr_t remote_name = regs->REG_SP - 128;
+  if (write_proc(pid, remote_name, name, sizeof(name)) != (ssize_t)sizeof(name)) {
+    LOGE("Failed to write remote memfd name");
+    return -1;
+  }
+
+  args[0] = (long)remote_name;
+  args[1] = MFD_CLOEXEC;
+  remote_fd = remote_syscall(pid, regs, syscall_gadget, SYS_memfd_create, args, 2);
+  if (is_remote_syscall_err(remote_fd)) {
+    LOGE("Remote memfd_create failed: %ld", remote_fd);
+    return -1;
+  }
+
+  args[0] = 0;
+  args[1] = (long)page_size;
+  args[2] = PROT_READ | PROT_WRITE;
+  args[3] = MAP_PRIVATE | MAP_ANONYMOUS;
+  args[4] = -1;
+  args[5] = 0;
+  long scratch_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+  if (scratch_ret == 0 || is_remote_syscall_err(scratch_ret)) {
+    LOGE("Remote scratch mmap failed: %ld", scratch_ret);
+    goto cleanup;
+  }
+  scratch = (uintptr_t)scratch_ret;
+
+  for (;;) {
+    ssize_t n = pread(local_fd, buffer, sizeof(buffer), offset);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      LOGE("Local read failed while creating memfd: %s", strerror(errno));
+      goto cleanup;
+    }
+    if (n == 0) break;
+
+    if (write_proc(pid, scratch, buffer, (size_t)n) != n) {
+      LOGE("Failed to copy ELF data into remote scratch mapping");
+      goto cleanup;
+    }
+
+    args[0] = remote_fd;
+    args[1] = (long)scratch;
+    args[2] = n;
+    long written = remote_syscall(pid, regs, syscall_gadget, SYS_write, args, 3);
+    if (written != n) {
+      LOGE("Remote memfd write failed: expected %zd, got %ld", n, written);
+      goto cleanup;
+    }
+    offset += n;
+  }
+
+  args[0] = (long)scratch;
+  args[1] = (long)page_size;
+  long unmap_ret = remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+  if (is_remote_syscall_err(unmap_ret)) {
+    LOGW("Remote scratch munmap failed: %ld", unmap_ret);
+    goto cleanup;
+  }
+  scratch = 0;
+
+  args[0] = remote_fd;
+  args[1] = 0;
+  args[2] = SEEK_SET;
+  long seek_ret = remote_syscall(pid, regs, syscall_gadget, SYS_lseek, args, 3);
+  if (is_remote_syscall_err(seek_ret)) {
+    LOGE("Remote memfd seek failed: %ld", seek_ret);
+    goto cleanup;
+  }
+
+  result = remote_fd;
+  remote_fd = -1;
+
+cleanup:
+  if (scratch != 0) {
+    args[0] = (long)scratch;
+    args[1] = (long)page_size;
+    remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+  }
+  if (remote_fd >= 0) {
+    args[0] = remote_fd;
+    remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+  }
+  return result;
+#else
+  (void)pid;
+  (void)regs;
+  (void)syscall_gadget;
+  (void)local_fd;
+  (void)page_size;
+  return -1;
+#endif
+}
+
 bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *regs,
                                              struct maps_info *remote_map, struct maps_info *local_map,
                                              const char *lib_path, uintptr_t *out_base,
@@ -848,13 +967,17 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   args[3] = 0;
 
   long remote_fd = remote_syscall(pid, regs, syscall_gadget, SYS_openat, args, 4);
-  if (remote_fd < 0) {
-    LOGE("Failed to open remote file: %s (%ld)", lib_path, remote_fd);
-
-    free(phdr);
-    close(fd);
-
-    return false;
+  if (is_remote_syscall_err(remote_fd)) {
+    LOGW("Remote openat failed for %s (%ld), trying anonymous memfd fallback",
+         lib_path, remote_fd);
+    remote_fd = remote_memfd_from_local(pid, regs, syscall_gadget, fd, page_size);
+    if (remote_fd < 0) {
+      LOGE("Remote file loading failed for %s (%ld)", lib_path, remote_fd);
+      free(phdr);
+      close(fd);
+      return false;
+    }
+    LOGI("Loaded %s through anonymous memfd", lib_path);
   }
 
   void *remote_path_zerod = calloc(1, ALIGN_UP(path_len, 16));
