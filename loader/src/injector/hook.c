@@ -1174,9 +1174,14 @@ static bool wheel_api_exempt_fd(int fd) {
 static void wheel_api_set_option(void *id, int option) {
   if (wheel_host_api == NULL || wheel_host_api->set_option == NULL)
     return;
-  if (option < FORCE_DENYLIST_UNMOUNT || option > DLCLOSE_MODULE_LIBRARY)
+
+  /* The built-in Wheel lives inside libzygisk.so and cannot dlclose itself. */
+  if (option == DLCLOSE_MODULE_LIBRARY)
     return;
-  wheel_host_api->set_option(id, (enum rezygisk_options)option);
+  if (option != FORCE_DENYLIST_UNMOUNT)
+    return;
+
+  wheel_host_api->set_option(id, FORCE_DENYLIST_UNMOUNT);
 }
 
 static uint32_t wheel_api_get_flags(void *id __attribute__((unused))) {
