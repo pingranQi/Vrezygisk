@@ -94,6 +94,39 @@ int monitor_event_loop_register(struct monitor_event_loop *loop,
   return 0;
 }
 
+int monitor_event_loop_unregister(struct monitor_event_loop *loop, int fd) {
+  if (loop == NULL || loop->epoll_fd < 0 || fd < 0 || fd == loop->wake_fd) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  size_t index = loop->source_count;
+  for (size_t i = 0; i < loop->source_count; ++i) {
+    if (loop->sources[i].fd == fd) {
+      index = i;
+      break;
+    }
+  }
+  if (index == loop->source_count) {
+    errno = ENOENT;
+    return -1;
+  }
+
+  /* Closing a descriptor implicitly removes it from epoll on Linux. */
+  if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, fd, NULL) == -1 &&
+      errno != ENOENT && errno != EBADF) {
+    return -1;
+  }
+
+  for (size_t i = index + 1; i < loop->source_count; ++i)
+    loop->sources[i - 1] = loop->sources[i];
+
+  loop->source_count--;
+  memset(&loop->sources[loop->source_count], 0,
+         sizeof(loop->sources[loop->source_count]));
+  return 0;
+}
+
 void monitor_event_loop_stop(struct monitor_event_loop *loop) {
   if (loop == NULL) return;
 
