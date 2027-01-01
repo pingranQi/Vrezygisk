@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -45,7 +46,15 @@ void apatch_get_existence(struct root_impl_state *state) {
     return;
   }
 
-  int version = atoi(apatch_version + strlen("apd "));
+  int version = 0;
+  if (strncmp(apatch_version, "apd ", 4) == 0) {
+    char *ver_end = NULL;
+    errno = 0;
+    long v = strtol(apatch_version + 4, &ver_end, 10);
+    if (errno == 0 && ver_end != apatch_version + 4 && v > 0 && v <= INT_MAX) {
+      version = (int)v;
+    }
+  }
 
   if (version == 0) state->state = Abnormal;
   else if (version >= MIN_APATCH_VERSION && version <= 999999) state->state = Supported;
@@ -129,7 +138,15 @@ bool _apatch_get_package_config(struct packages_config *restrict config) {
 
       return false;
     }
-    config->configs[config->size].uid = (uid_t)atoi(uid_str);
+    char *uid_end = NULL;
+    errno = 0;
+    long parsed_uid = strtol(uid_str, &uid_end, 10);
+    if (errno != 0 || uid_end == uid_str || *uid_end != '\0' || parsed_uid < 0 || parsed_uid > INT_MAX) {
+      LOGE("Invalid APatch package uid: %s", uid_str);
+      free(config->configs[config->size].process);
+      continue;
+    }
+    config->configs[config->size].uid = (uid_t)parsed_uid;
     config->configs[config->size].root_granted = strcmp(allow_str, "1") == 0;
     config->configs[config->size].umount_needed = strcmp(exclude_str, "1") == 0;
 
