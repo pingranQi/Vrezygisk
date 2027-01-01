@@ -12,6 +12,7 @@
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -928,7 +929,8 @@ static bool module_has_zn_manifest(const char *id) {
   char path[PATH_MAX];
   int n = snprintf(path, sizeof(path), "/data/adb/modules/%s/zn_modules.txt", id);
   if (n <= 0 || (size_t)n >= sizeof(path)) return false;
-  return access(path, R_OK) == 0;
+  struct stat st;
+  return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
 /* Module IDs are grouped into regular Zygisk modules and ZN modules on the module card. */
