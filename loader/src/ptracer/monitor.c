@@ -13,6 +13,8 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -26,6 +28,12 @@
 #include "zygote_targets.h"
 
 #define SOCKET_NAME "init_monitor"
+#define IDLE_DETACH_DISABLE_MARKER "/data/adb/rezygisk/disable_idle_detach"
+#define QUIESCENCE_SECONDS 8
+
+#ifndef __NR_pidfd_open
+  #define __NR_pidfd_open 434
+#endif
 
 #define STOPPED_WITH(sig, event) (WIFSTOPPED(sigchld_status) && (sigchld_status >> 8 == ((sig) | ((event) << 8))))
 
@@ -92,6 +100,8 @@ struct rezygiskd_status {
   pid_t daemon_pid;
   char *daemon_info;
   char *daemon_error_info;
+  pid_t zygote_pid;
+  int zygote_pidfd;
 };
 
 struct rezygiskd_status status64 = {
@@ -100,7 +110,9 @@ struct rezygiskd_status status64 = {
   .daemon_running = false,
   .daemon_pid = -1,
   .daemon_info = NULL,
-  .daemon_error_info = NULL
+  .daemon_error_info = NULL,
+  .zygote_pid = -1,
+  .zygote_pidfd = -1
 };
 struct rezygiskd_status status32 = {
   .supported = false,
@@ -108,7 +120,9 @@ struct rezygiskd_status status32 = {
   .daemon_running = false,
   .daemon_pid = -1,
   .daemon_info = NULL,
-  .daemon_error_info = NULL
+  .daemon_error_info = NULL,
+  .zygote_pid = -1,
+  .zygote_pidfd = -1
 };
 
 static struct monitor_event_loop monitor_events = {
@@ -133,6 +147,16 @@ static bool monitor_events_register_event(monitor_event_callback_t callback,
   return true;
 }
 
+static bool monitor_events_unregister_event(int fd) {
+  if (monitor_events.epoll_fd < 0) return true;
+  if (monitor_event_loop_unregister(&monitor_events, fd) == -1) {
+    if (errno == ENOENT) return true;
+    PLOGE("monitor_event_loop_unregister fd=%d", fd);
+    return false;
+  }
+  return true;
+}
+
 static void monitor_events_stop(void) {
   monitor_event_loop_stop(&monitor_events);
 }
@@ -145,6 +169,168 @@ static void monitor_events_loop(void) {
   if (monitor_event_loop_run(&monitor_events) == -1)
     PLOGE("monitor_event_loop_run");
   monitor_events_destroy();
+}
+
+static pid_t monitor_parent_pid(pid_t pid);
+
+/* Optional pidfd/timerfd-assisted detach for the quiescent system. */
+static int quiescence_timer_fd = -1;
+static bool idle_detach_enabled = false;
+static bool detach_to_idle = false;
+
+static int sys_pidfd_open(pid_t pid) {
+  return (int)syscall(__NR_pidfd_open, pid, 0U);
+}
+
+static void disarm_quiescence_timer(void) {
+  if (quiescence_timer_fd < 0) return;
+  const struct itimerspec disarmed = { 0 };
+  if (timerfd_settime(quiescence_timer_fd, 0, &disarmed, NULL) == -1)
+    PLOGE("disarm idle-detach timer");
+}
+
+static void arm_quiescence_timer(void) {
+  if (!idle_detach_enabled || quiescence_timer_fd < 0) return;
+  const struct itimerspec its = {
+    .it_interval = { .tv_sec = 0, .tv_nsec = 0 },
+    .it_value = { .tv_sec = QUIESCENCE_SECONDS, .tv_nsec = 0 }
+  };
+  if (timerfd_settime(quiescence_timer_fd, 0, &its, NULL) == -1)
+    PLOGE("arm idle-detach timer");
+}
+
+static void close_zygote_pidfd(void) {
+  if (status64.zygote_pidfd < 0) return;
+  int fd = status64.zygote_pidfd;
+  status64.zygote_pidfd = -1;
+  (void)monitor_events_unregister_event(fd);
+  close(fd);
+}
+
+static bool setup_idle_detach(void) {
+  if (access(IDLE_DETACH_DISABLE_MARKER, F_OK) == 0) {
+    LOGI("Idle-detach disabled by marker %s", IDLE_DETACH_DISABLE_MARKER);
+    return false;
+  }
+  if (errno != ENOENT) {
+    PLOGW("check idle-detach disable marker");
+    return false;
+  }
+
+  /* Check support once; unsupported kernels retain the original always-attached mode. */
+  int probe_fd = sys_pidfd_open(getpid());
+  if (probe_fd < 0) {
+    PLOGW("pidfd_open unavailable; idle-detach disabled");
+    return false;
+  }
+  close(probe_fd);
+
+  quiescence_timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+  if (quiescence_timer_fd < 0) {
+    PLOGE("timerfd_create; idle-detach disabled");
+    return false;
+  }
+  if (!monitor_events_register_event(quiescence_timer_callback,
+                                     quiescence_timer_fd, EPOLLIN)) {
+    close(quiescence_timer_fd);
+    quiescence_timer_fd = -1;
+    return false;
+  }
+
+  idle_detach_enabled = true;
+  LOGI("Idle-detach enabled; waiting %d seconds after successful Zygote injection",
+       QUIESCENCE_SECONDS);
+  return true;
+}
+
+static bool enter_idle_state(void) {
+  if (!idle_detach_enabled || !status64.supported ||
+      !status64.zygote_injected || status64.zygote_pid <= 1)
+    return false;
+
+  /* Revalidate the candidate while init is stopped, immediately before detaching. */
+  char program[PATH_MAX];
+  if (monitor_parent_pid(status64.zygote_pid) != 1 ||
+      get_program(status64.zygote_pid, program, sizeof(program)) == -1 ||
+      !zygote_program_is_primary(program) ||
+      !is_arm64_process(status64.zygote_pid)) {
+    LOGW("Idle-detach aborted: Zygote pid %d is no longer the expected init child",
+         status64.zygote_pid);
+    return false;
+  }
+
+  int pidfd = sys_pidfd_open(status64.zygote_pid);
+  if (pidfd < 0) {
+    PLOGW("pidfd_open Zygote %d; keeping init attached",
+          status64.zygote_pid);
+    return false;
+  }
+  status64.zygote_pidfd = pidfd;
+
+  if (!monitor_events_register_event(zygote_death_callback, pidfd, EPOLLIN)) {
+    close_zygote_pidfd();
+    return false;
+  }
+
+  if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) {
+    PLOGE("PTRACE_DETACH init for idle");
+    close_zygote_pidfd();
+    return false;
+  }
+
+  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_IDLE_ENTER);
+  monitor_stop_reason = NULL;
+  LOGI("Detached from init while idle; watching Zygote %d via pidfd",
+       status64.zygote_pid);
+  (void)update_status(NULL);
+  return true;
+}
+
+static void quiescence_timer_callback(void) {
+  uint64_t expirations;
+  while (read(quiescence_timer_fd, &expirations, sizeof(expirations)) > 0) {}
+
+  if (!idle_detach_enabled || tracing_state != TRACING || detach_to_idle)
+    return;
+  if (!status64.supported || !status64.zygote_injected ||
+      status64.zygote_pid <= 1)
+    return;
+
+  detach_to_idle = true;
+  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
+    PLOGE("PTRACE_INTERRUPT init for idle-detach");
+    detach_to_idle = false;
+    return;
+  }
+  LOGI("System quiescent; requesting idle-detach from init");
+}
+
+static void reattach_init_after_idle(void) {
+  close_zygote_pidfd();
+  if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
+    PLOGE("PTRACE_SEIZE init after idle");
+    tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
+    monitor_stop_reason = "failed to re-attach to init";
+    (void)update_status(NULL);
+    return;
+  }
+
+  tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+  status64.zygote_injected = false;
+  status64.zygote_pid = -1;
+  monitor_stop_reason = NULL;
+  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1)
+    PLOGE("PTRACE_INTERRUPT init after idle");
+
+  (void)update_status(NULL);
+}
+
+static void zygote_death_callback(void) {
+  /* Multiple pidfd notifications in one epoll batch must be harmless. */
+  if (tracing_state != IDLE) return;
+
+  LOGI("Zygote died while idle; re-attaching to init to catch its restart");
+  reattach_init_after_idle();
 }
 
 static int monitor_sock_fd = -1;
@@ -257,53 +443,68 @@ void rezygiskd_listener_callback() {
       case START: {
         if (tracing_state == STOPPING) {
           LOGI("Continue tracing init");
-
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
-        } else if (tracing_state == STOPPED) {
+        } else if (tracing_state == STOPPED || tracing_state == IDLE) {
           LOGI("Start tracing init");
+          disarm_quiescence_timer();
+          detach_to_idle = false;
+          close_zygote_pidfd();
 
-          ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK);
-
-          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+          if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
+            PLOGE("PTRACE_SEIZE init");
+            if (tracing_state == IDLE)
+              tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
+          } else {
+            tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
+            status64.zygote_injected = false;
+            status64.zygote_pid = -1;
+            monitor_stop_reason = NULL;
+            if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1)
+              PLOGE("PTRACE_INTERRUPT init after start");
+          }
         }
 
-        update_status(NULL);
-
+        (void)update_status(NULL);
         break;
       }
       case STOP: {
         if (tracing_state == TRACING) {
           LOGI("Stop tracing requested");
-
+          disarm_quiescence_timer();
+          detach_to_idle = false;
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
           monitor_stop_reason = "user requested";
-
-          ptrace(PTRACE_INTERRUPT, 1, 0, 0);
-          update_status(NULL);
+          if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1)
+            PLOGE("PTRACE_INTERRUPT init for stop");
+          (void)update_status(NULL);
+        } else if (tracing_state == IDLE) {
+          LOGI("Stop tracing requested while idle");
+          disarm_quiescence_timer();
+          close_zygote_pidfd();
+          tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
+          monitor_stop_reason = "user requested";
+          (void)update_status(NULL);
         }
-
         break;
       }
       case EXIT: {
         LOGI("Prepare for exit ...");
-
+        detach_to_idle = false;
+        disarm_quiescence_timer();
+        close_zygote_pidfd();
         tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_EXIT);
         monitor_stop_reason = "user requested";
-
-        update_status(NULL);
+        (void)update_status(NULL);
         monitor_events_stop();
-
         break;
       }
       case ZYGOTE64_INJECTED:
       case ZYGOTE32_INJECTED: {
         LOGI("Received Zygote%s injected command", msg->cmd == ZYGOTE64_INJECTED ? "64" : "32");
-
         struct rezygiskd_status *status = msg->cmd == ZYGOTE64_INJECTED ? &status64 : &status32;
         status->zygote_injected = true;
-
-        update_status(NULL);
-
+        if (msg->cmd == ZYGOTE64_INJECTED) arm_quiescence_timer();
+        (void)update_status(NULL);
         break;
       }
       case DAEMON64_SET_INFO:
@@ -733,13 +934,22 @@ void sigchld_listener_callback() {
           ptrace(PTRACE_GETEVENTMSG, pid, 0, &child_pid);
 
           LOGV("Forked %ld", child_pid);
+        } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) && detach_to_idle) {
+          detach_to_idle = false;
+
+          /* init is stopped; register the Zygote pidfd before detaching from init. */
+          if (enter_idle_state()) continue;
+
+          LOGW("Idle transition aborted; keeping init attached");
+          if (ptrace(PTRACE_CONT, 1, 0, 0) == -1)
+            PLOGE("PTRACE_CONT init after aborted idle transition");
+          continue;
         } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) && tracing_state == STOPPING) {
-          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) PLOGE("failed to detach init");
+          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1)
+            PLOGE("failed to detach init");
 
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
-
           LOGI("Stopped tracing init");
-
           continue;
         }
 
@@ -812,6 +1022,13 @@ void sigchld_listener_callback() {
           }
 
           LOGV("%d program %s", pid, program);
+
+          if (zygote_program_is_primary(program)) {
+            status64.zygote_pid = (pid_t)pid;
+            status64.zygote_injected = false;
+            disarm_quiescence_timer();
+            (void)update_status(NULL);
+          }
 
           const char *tracer = NULL;
 
@@ -1030,6 +1247,7 @@ static const char *monitor_state_name(enum ptracer_tracing_state state) {
     case STOPPING: return "stopping";
     case STOPPED: return "stopped";
     case EXITING: return "exiting";
+    case IDLE: return "idle";
   }
   return "unknown";
 }
@@ -1063,9 +1281,9 @@ static bool update_status(const char *message) {
 
   char status_text[256] = "Monitor: ";
   switch (tracing_state) {
-    case TRACING: {
+    case TRACING: [[fallthrough]];
+    case IDLE: {
       append_text(status_text, sizeof(status_text), "✅");
-
       break;
     }
     case STOPPING: [[fallthrough]];
@@ -1236,12 +1454,21 @@ void init_monitor() {
     exit(1);
   }
 
+  /* Feature is optional: lack of pidfd/timerfd support keeps legacy tracing. */
+  (void)setup_idle_detach();
+
   monitor_events_loop();
 
   /* INFO: Once it stops the loop, we cannot access the epool data, so we
              either manually call the stops or save to a structure. */
   rezygiskd_listener_stop();
   sigchld_listener_stop();
+  close_zygote_pidfd();
+  if (quiescence_timer_fd >= 0) {
+    (void)monitor_events_unregister_event(quiescence_timer_fd);
+    close(quiescence_timer_fd);
+    quiescence_timer_fd = -1;
+  }
 
   if (status64.daemon_info) free(status64.daemon_info);
   if (status64.daemon_error_info) free(status64.daemon_error_info);
