@@ -178,6 +178,7 @@ struct rezygisk_module {
      - https://clang.llvm.org/extra/clang-tidy/checks/misc/definitions-in-headers.html
 */
 static inline void rz_module_call_on_load(struct rezygisk_module *m, void *env) {
+  if (!m->zygisk_module_entry) return;
   m->zygisk_module_entry((void *)&m->api, env);
 }
 
