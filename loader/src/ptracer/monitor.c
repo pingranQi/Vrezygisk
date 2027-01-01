@@ -920,24 +920,52 @@ static void append_text(char *dst, size_t cap, const char *src) {
   dst[used] = '\0';
 }
 
-/* Module IDs are received from the daemon and shown on the root-manager card. */
+static bool module_has_zn_manifest(const char *id) {
+  if (id == NULL || id[0] == '\0' || strchr(id, '/') != NULL ||
+      strcmp(id, ".") == 0 || strcmp(id, "..") == 0) {
+    return false;
+  }
+  char path[PATH_MAX];
+  int n = snprintf(path, sizeof(path), "/data/adb/modules/%s/zn_modules.txt", id);
+  if (n <= 0 || (size_t)n >= sizeof(path)) return false;
+  return access(path, R_OK) == 0;
+}
+
+/* Module IDs are grouped into regular Zygisk modules and ZN modules on the module card. */
 static void build_module_text(char *dst, size_t cap) {
   dst[0] = '\0';
   if (environment_information64.modules == NULL || environment_information64.modules_len == 0) return;
 
-  append_text(dst, cap, "Modules: ");
-  bool first = true;
+  char zygisk_list[512] = "";
+  char zn_list[512] = "";
+  bool first_zygisk = true;
+  bool first_zn = true;
+
   for (uint32_t i = 0; i < environment_information64.modules_len; i++) {
     const char *name = environment_information64.modules[i];
     if (name == NULL || name[0] == '\0') continue;
 
-    if (!first) append_text(dst, cap, ", ");
-    append_text(dst, cap, name);
-    first = false;
+    if (module_has_zn_manifest(name)) {
+      if (!first_zn) append_text(zn_list, sizeof(zn_list), ", ");
+      append_text(zn_list, sizeof(zn_list), name);
+      first_zn = false;
+    } else {
+      if (!first_zygisk) append_text(zygisk_list, sizeof(zygisk_list), ", ");
+      append_text(zygisk_list, sizeof(zygisk_list), name);
+      first_zygisk = false;
+    }
   }
 
-  if (first) dst[0] = '\0';
-  else append_text(dst, cap, " · ");
+  if (!first_zygisk) {
+    append_text(dst, cap, "Zygisk: ");
+    append_text(dst, cap, zygisk_list);
+    append_text(dst, cap, " · ");
+  }
+  if (!first_zn) {
+    append_text(dst, cap, "ZN: ");
+    append_text(dst, cap, zn_list);
+    append_text(dst, cap, " · ");
+  }
 }
 
 #define WRITE_STATUS_ABI(suffix)                                                     \
