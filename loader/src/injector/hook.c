@@ -149,9 +149,6 @@ static bool should_unmap_zygisk = false;
 static bool enable_unloader = false;
 
 /* Built-in Meow Wheel is statically linked into both the provider and zygiskd. */
-#define MEOW_WHEEL_DISABLED "/data/adb/treat_wheel/disabled"
-#define MEOW_WHEEL_STATE "/data/adb/treat_wheel/state"
-
 extern void meow_wheel_module_entry(void *api, JNIEnv *env);
 extern void meow_wheel_zygote_init(void);
 extern void meow_wheel_before_provider_unmap(void);
@@ -1476,9 +1473,11 @@ static void rz_run_modules_pre(struct zygisk_context *ctx) {
 
     struct rezygisk_module *module = &zygisk_modules[i];
     if (module->builtin) {
-      if (access(MEOW_WHEEL_STATE, R_OK) != 0 ||
-          access(MEOW_WHEEL_DISABLED, F_OK) == 0)
-        continue;
+      /*
+       * Do not probe /data/adb/treat_wheel from Zygote: SELinux may deny it.
+       * The built-in companion reads the state file in the root daemon domain
+       * and reports the configured ignoring state through Wheel's protocol.
+       */
       wheel_active = true;
     }
 
@@ -1498,7 +1497,7 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
     struct rezygisk_module *m = &zygisk_modules[i];
 
-    /* No module ABI was registered when the optional Wheel config was absent. */
+    /* Skip post callbacks when app policy prevented the built-in pre callback. */
     if (m->builtin && !wheel_active) continue;
 
     if (FLAG_GET(ctx, APP_SPECIALIZE)) {
