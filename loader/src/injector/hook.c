@@ -1510,6 +1510,10 @@ static void rz_release_process_name(struct zygisk_context *ctx) {
 static void rz_app_specialize_post(struct zygisk_context *ctx) {
   rz_run_modules_post(ctx);
 
+  /* Restore the manager-visible environment after specialization rebuilds it. */
+  if ((ctx->info_flags & PROCESS_IS_MANAGER) == PROCESS_IS_MANAGER)
+    setenv("ZYGISK_ENABLED", "1", 1);
+
   /* Module mappings are only final after callbacks. Hide private /data/adb
    * mappings in processes whose mount namespace was reverted. */
   if (zygisk_module_length > 0 && FLAG_GET(ctx, DO_REVERT_UNMOUNT) &&
