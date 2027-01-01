@@ -118,7 +118,8 @@ DCL_PRE_POST(nativeForkSystemServer);
 #undef DCL_PRE_POST
 
 static inline bool is_zygote_child(struct zygisk_context *ctx) {
-  return ctx->pid <= 0;
+  /* fork() returns 0 only in the child; -1 is a failed fork, not a child. */
+  return ctx->pid == 0;
 }
 
 struct plt_hook_entry {
@@ -1498,6 +1499,14 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
     update_mnt_ns(Clean, false);
 }
 
+static void rz_release_process_name(struct zygisk_context *ctx) {
+  if (ctx->process == NULL) return;
+
+  (*ctx->env)->ReleaseStringUTFChars(
+      ctx->env, *ctx->args.app->nice_name, ctx->process);
+  ctx->process = NULL;
+}
+
 static void rz_app_specialize_post(struct zygisk_context *ctx) {
   rz_run_modules_post(ctx);
 
@@ -1508,8 +1517,8 @@ static void rz_app_specialize_post(struct zygisk_context *ctx) {
     LOGW("Failed to hide private module mappings");
   }
 
-  /* INFO: Allow the process name string to be released */
-  (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->nice_name, ctx->process);
+  /* Child releases its UTF chars after all module callbacks have finished. */
+  rz_release_process_name(ctx);
   g_ctx = NULL;
 }
 
@@ -1564,6 +1573,9 @@ static void rz_nativeForkAndSpecialize_post(struct zygisk_context *ctx) {
   if (ctx->pid == 0) {
     LOGV("post forkAndSpecialize [%s]", ctx->process);
     rz_app_specialize_post(ctx);
+  } else {
+    /* Parent (and fork-failure) path must release the pre-fork JNI string too. */
+    rz_release_process_name(ctx);
   }
 
   rz_fork_post(ctx);
