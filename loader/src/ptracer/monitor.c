@@ -162,7 +162,15 @@ bool rezygiskd_listener_init() {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = sprintf(addr.sun_path, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  int sun_path_n = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  if (sun_path_n <= 0 || (size_t)sun_path_n >= sizeof(addr.sun_path)) {
+    LOGE("monitor socket path too long");
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
+    errno = ENAMETOOLONG;
+    return false;
+  }
+  size_t sun_path_len = (size_t)sun_path_n;
 
   socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
@@ -487,8 +495,12 @@ static bool ensure_daemon_created(bool is_64bit) {
   }
 
   if (pid == 0) {
-    char daemon_name[PATH_MAX] = "./bin/zygiskd";
-    strcat(daemon_name, is_64bit ? "64" : "32");
+    char daemon_name[PATH_MAX];
+    int dn_n = snprintf(daemon_name, sizeof(daemon_name), "./bin/zygiskd%s", is_64bit ? "64" : "32");
+    if (dn_n <= 0 || (size_t)dn_n >= sizeof(daemon_name)) {
+      LOGE("daemon path truncated");
+      exit(1);
+    }
 
     execl(daemon_name, daemon_name, NULL);
 
@@ -834,7 +846,7 @@ void sigchld_listener_callback() {
 
                 if (p == 0) {
                   char pid_str[32];
-                  sprintf(pid_str, "%d", pid);
+                  snprintf(pid_str, sizeof(pid_str), "%d", pid);
 
                   LOGI("exec tracer command: %s trace %s", tracer, pid_str);
 
