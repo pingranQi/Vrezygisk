@@ -1326,7 +1326,14 @@ static bool load_modules_only(void) {
     return false;
   }
 
-  zygisk_modules = (struct rezygisk_module *)malloc(ms.modules_count * sizeof(struct rezygisk_module));
+  if (ms.modules_count == 0) {
+    /* malloc(0) may legally return NULL; an empty module list is not an error. */
+    free_modules(&ms);
+    return true;
+  }
+
+  zygisk_modules = (struct rezygisk_module *)calloc(
+      ms.modules_count, sizeof(struct rezygisk_module));
   if (!zygisk_modules) {
     LOGE("Failed to allocate memory for modules");
 
@@ -1364,7 +1371,7 @@ static bool load_modules_only(void) {
       continue;
     }
 
-    current->name = lib_path;
+    /* External module names must not point into ms.modules, which is freed below. */
     if (!csoloader_load(&current->lib, lib_path)) {
       LOGE("Failed to load module [%s]", lib_path);
 
