@@ -86,7 +86,7 @@ bool magisk_uid_should_umount(const char *const process) {
    * The process name is embedded as a SQL string literal. Escape single quotes
    * by doubling them; double-quoted SQL identifiers are not string literals.
    */
-  char escaped_process[PROCESS_NAME_MAX_LEN * 2];
+  char escaped_process[(PROCESS_NAME_MAX_LEN) * 2];
   size_t out = 0;
   for (size_t i = 0; process[i] != '\0' && i < PROCESS_NAME_MAX_LEN - 1; i++) {
     if (process[i] == '\'') escaped_process[out++] = '\'';
