@@ -85,7 +85,9 @@ if [ "$EXPECTED_ROOT" = "ksu" ]; then
 fi
 cp "$MODPATH/module.prop" "$MODPATH/module.prop.bak"
 mv "$TMPDIR/sepolicy.rule" "$MODPATH"
-mkdir -p "$MODPATH/bin" "$MODPATH/lib64"
+# Meow Wheel's built-in module API exposes a stable private module directory.
+mkdir -p "$MODPATH/bin" "$MODPATH/lib64" "$MODPATH/meow-wheel"
+chmod 0755 "$MODPATH/meow-wheel"
 extract "$ZIPFILE" 'bin/arm64-v8a/zygiskd' "$MODPATH/bin" true
 mv "$MODPATH/bin/zygiskd" "$MODPATH/bin/zygiskd64"
 extract "$ZIPFILE" 'lib/arm64-v8a/libzygisk.so' "$MODPATH/lib64" true
