@@ -169,7 +169,7 @@ struct rezygisk_module {
 
 static inline const char *rz_module_name(const struct rezygisk_module *m) {
   if (m->name != NULL) return m->name;
-  if (m->lib.img != NULL && rz_module_name(m) != NULL) return rz_module_name(m);
+  if (m->lib.img != NULL && m->lib.img->elf != NULL) return m->lib.img->elf;
   return "(unknown)";
 }
 
