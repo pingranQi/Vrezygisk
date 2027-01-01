@@ -5,6 +5,7 @@
 #include "remote_csoloader.h"
 
 #include <stdlib.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <string.h>
 
