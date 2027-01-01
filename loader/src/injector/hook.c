@@ -155,6 +155,7 @@ static bool enable_unloader = false;
 extern void meow_wheel_module_entry(void *api, JNIEnv *env);
 extern void meow_wheel_zygote_init(void);
 extern void meow_wheel_before_provider_unmap(void);
+extern void do_deinitialize(void);
 
 static bool wheel_active = false;
 static bool wheel_initialized = false;
@@ -363,7 +364,8 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
 
     /* Meow Wheel initialized zygote-global state even before app callbacks run. */
     if (wheel_initialized) {
-      meow_wheel_before_provider_unmap();
+      if (wheel_active) meow_wheel_before_provider_unmap();
+      else do_deinitialize();
       wheel_initialized = false;
       wheel_active = false;
     }
@@ -1495,6 +1497,9 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
   size_t modules_unloaded = 0;
   for (size_t i = 0; i < zygisk_module_length; i++) {
     struct rezygisk_module *m = &zygisk_modules[i];
+
+    /* No module ABI was registered when the optional Wheel config was absent. */
+    if (m->builtin && !wheel_active) continue;
 
     if (FLAG_GET(ctx, APP_SPECIALIZE)) {
       if (FLAG_GET(ctx, APP_MODULES_STARTED) &&
