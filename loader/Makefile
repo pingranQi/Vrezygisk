@@ -10,24 +10,24 @@ ZKSU_VERSION ?= $(VER_NAME)-$(VER_CODE)-$(COMMIT_HASH)-$(BUILD_TYPE)
 
 ifeq ($(BUILD_TYPE),release)
 	TYPE_CFLAGS = -Os -fno-ident -flto -Wno-unused -Wno-unused-parameter       \
-				  -fvisibility=hidden -fvisibility-inlines-hidden -fno-unwind-tables \
+				  -fvisibility=hidden -fno-unwind-tables \
 				  -fno-asynchronous-unwind-tables -DNDEBUG
 	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--exclude-libs,ALL -Wl,--strip-all -flto
 else
 	TYPE_CFLAGS = -g -O0
-	TYPE_LDFLAGS =
+	TYPE_LDFLAGS = -Wl,--build-id=sha1
 endif
 
-LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra -fno-rtti -fno-exceptions         \
+LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra                                 \
 				-fno-stack-protector -fomit-frame-pointer -Wno-builtin-macro-redefined \
 				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\"$(ZKSU_VERSION)\"
 
-COMMON_LDFLAGS = -static-libstdc++ -Wl,--build-id=sha1 -Wl,--no-rosegment           \
+COMMON_LDFLAGS = -Wl,--no-rosegment                                                 \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
 				 -Qunused-arguments -Wl,--gc-sections
 
 COMMON_SRCS = src/common/daemon.c src/common/elf_util.c   \
-			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c src/common/zn_runtime.c
+			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c
 INJECTOR_SRCS = src/injector/alloc.c src/injector/cpp_strings.c src/injector/entry.c \
                 src/injector/hook.c src/injector/app_policy.c src/injector/ptrace_clear.c src/injector/hiding.c
 PTRACER_SRCS = src/ptracer/main.c src/ptracer/monitor.c src/ptracer/monitor_event_loop.c src/ptracer/ptracer.c \
