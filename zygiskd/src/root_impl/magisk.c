@@ -80,10 +80,28 @@ bool magisk_uid_granted_root(uid_t uid) {
 }
 
 bool magisk_uid_should_umount(const char *const process) {
-  /* INFO: PROCESS_NAME_MAX_LEN already has a +1 for NULL */
-  char sqlite_cmd[59 + PROCESS_NAME_MAX_LEN];
-  /* INFO: Find if process string starts with any data in "process" column */
-  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "SELECT 1 FROM denylist WHERE \"%s\" LIKE process || '%%' LIMIT 1", process);
+  if (process == NULL) return false;
+
+  /*
+   * The process name is embedded as a SQL string literal. Escape single quotes
+   * by doubling them; double-quoted SQL identifiers are not string literals.
+   */
+  char escaped_process[(PROCESS_NAME_MAX_LEN) * 2];
+  size_t out = 0;
+  for (size_t i = 0; process[i] != '\0' && i < PROCESS_NAME_MAX_LEN - 1; i++) {
+    if (process[i] == '\'') escaped_process[out++] = '\'';
+    escaped_process[out++] = process[i];
+  }
+  escaped_process[out] = '\0';
+
+  char sqlite_cmd[64 + sizeof(escaped_process)];
+  int cmd_len = snprintf(sqlite_cmd, sizeof(sqlite_cmd),
+                         "SELECT 1 FROM denylist WHERE '%s' LIKE process || '%%' LIMIT 1",
+                         escaped_process);
+  if (cmd_len < 0 || (size_t)cmd_len >= sizeof(sqlite_cmd)) {
+    LOGE("Failed to format Magisk denylist query");
+    return false;
+  }
 
   const char *const argv[] = { "magisk", "--sqlite", sqlite_cmd, NULL };
 

@@ -30,11 +30,45 @@ COMMON_SRCS = src/common/daemon.c src/common/elf_util.c   \
 			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c
 INJECTOR_SRCS = src/injector/alloc.c src/injector/cpp_strings.c src/injector/entry.c \
                 src/injector/hook.c src/injector/app_policy.c src/injector/ptrace_clear.c src/injector/hiding.c
+
+MEOW_WHEEL_DIR = $(ROOT_DIR)/third_party/meow-wheel/src/lib
+MEOW_WHEEL_SRCS = $(MEOW_WHEEL_DIR)/elf_util.c $(MEOW_WHEEL_DIR)/hiding.c \
+                  $(MEOW_WHEEL_DIR)/main.c $(MEOW_WHEEL_DIR)/utils.c
+MEOW_WHEEL_OBJS = $(patsubst $(MEOW_WHEEL_DIR)/%.c,$(OBJ_DIR)/meow-wheel/%.o,$(MEOW_WHEEL_SRCS))
+MEOW_WHEEL_NAMESPACE_CFLAGS = -Dparse_mountinfo=mw_parse_mountinfo \
+                               -Dswitch_mount_namespace=mw_switch_mount_namespace \
+                               -Dwrite_fd=mw_write_fd -Dread_fd=mw_read_fd \
+                               -Dwrite_size_t=mw_write_size_t -Dread_size_t=mw_read_size_t \
+                               -Dwrite_uint32_t=mw_write_uint32_t -Dread_uint32_t=mw_read_uint32_t \
+                               -Dwrite_uint8_t=mw_write_uint8_t -Dread_uint8_t=mw_read_uint8_t \
+                               -Dparse_maps=mw_parse_maps -Dfree_maps=mw_free_maps \
+                               -Dwrite_loop=mw_write_loop -Dread_loop=mw_read_loop \
+                               -DElfHash=mw_ElfHash -DGnuHash=mw_GnuHash \
+                               -DoffsetOf_char=mw_offsetOf_char \
+                               -DoffsetOf_Shdr=mw_offsetOf_Shdr \
+                               -DoffsetOf_Sym=mw_offsetOf_Sym \
+                               -DoffsetOf_Word=mw_offsetOf_Word \
+                               -Ddl_cb=mw_dl_cb -D_find_module_base=mw_find_module_base \
+                               -Dcalculate_valid_symtabs_amount=mw_calculate_valid_symtabs_amount \
+                               -D_load_symtabs=mw_load_symtabs \
+                               -D__riscv_hwprobe=mw___riscv_hwprobe \
+                               -DgetSymbValueByPrefix=mw_getSymbValueByPrefix
+MEOW_WHEEL_CFLAGS = -std=c18 -D_GNU_SOURCE -DIS_ZYGISK_LIB -fPIC -fvisibility=hidden \
+                    -Wpedantic -Wall -Wextra -Werror -Wformat -Wuninitialized -Wshadow \
+                    -Wno-unused-function -Wno-unused-parameter \
+                    -Wno-gnu-zero-variadic-macro-arguments \
+                    -Wno-gnu-statement-expression-from-macro-expansion \
+                    -I$(MEOW_WHEEL_DIR) $(MEOW_WHEEL_NAMESPACE_CFLAGS)
+ifeq ($(BUILD_TYPE),release)
+  MEOW_WHEEL_CFLAGS += -O2 -DNDEBUG
+else
+  MEOW_WHEEL_CFLAGS += -O0 -g -DDEBUG
+endif
 PTRACER_SRCS = src/ptracer/main.c src/ptracer/monitor.c src/ptracer/monitor_event_loop.c src/ptracer/ptracer.c \
 			   src/ptracer/remote_csoloader.c src/ptracer/utils.c
 
 COMMON_OBJS = $(patsubst src/common/%.c,$(OBJ_DIR)/common/%.o,$(COMMON_SRCS))
-INJECTOR_OBJS = $(patsubst src/injector/%.c,$(OBJ_DIR)/injector/%.o,$(INJECTOR_SRCS))
+INJECTOR_OBJS = $(patsubst src/injector/%.c,$(OBJ_DIR)/injector/%.o,$(INJECTOR_SRCS)) $(MEOW_WHEEL_OBJS)
 PTRACER_OBJS = $(patsubst src/ptracer/%.c,$(OBJ_DIR)/ptracer/%.o,$(PTRACER_SRCS))
 
 PLTI_LIB = $(BUILD_DIR)/obj/$(BUILD_TYPE)/plti/$(ARCH)/libplti.a
@@ -50,7 +84,7 @@ PLTI_DIR = src/external/plti
 CSOLOADER_DIR = src/external/csoloader
 
 COMMON_INCLUDES = -Isrc/include
-INJECTOR_INCLUDES = -Isrc/include -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include
+INJECTOR_INCLUDES = -Isrc/include -I$(PLTI_DIR)/src -I$(CSOLOADER_DIR)/include -I$(MEOW_WHEEL_DIR)
 
 .PHONY: all arch clean
 
@@ -95,6 +129,10 @@ $(OBJ_DIR)/ptracer/%.o: src/ptracer/%.c
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) $(NDK_CFLAGS) $(LOADER_CFLAGS) $(TYPE_CFLAGS) \
 		$(COMMON_INCLUDES) -fPIE -c $< -o $@
+
+$(OBJ_DIR)/meow-wheel/%.o: $(MEOW_WHEEL_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC_ARCH) $(NDK_CFLAGS) $(MEOW_WHEEL_CFLAGS) -I$(ROOT_DIR)/third_party/meow-wheel/src/system_properties/include -c $< -o $@
 
 $(LIBCOMMON): $(COMMON_OBJS)
 	@mkdir -p $(dir $@)

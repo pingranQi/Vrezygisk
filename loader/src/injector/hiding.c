@@ -478,15 +478,31 @@ bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
   free_hide_state(&state);
 
   if (hide_memfd != -1) {
-    (void)fcntl(hide_memfd, F_ADD_SEALS,
-                F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
+    if (complete) {
+      if (fcntl(hide_memfd, F_ADD_SEALS,
+                F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) == -1) {
+        LOGW("anonymous memory: seal executable backing memfd: %s", strerror(errno));
+      }
+    }
     close(hide_memfd);
     hide_memfd = -1;
-    hide_memfd_sealed = true;
   }
 
-  /* A complete snapshot is one pass per process, even when policy rejects a VMA. */
-  module_maps_were_hidden = true;
+  if (complete) {
+    /* Only a fully successful pass suppresses later retries. */
+    hide_memfd_sealed = true;
+    module_maps_were_hidden = true;
+  } else {
+    /*
+     * Some VMAs may already have moved, but leave the pass retryable.
+     * A later pass can create a fresh backing memfd if executable replacement
+     * is still needed; moved VMAs keep their own reference to the old inode.
+     */
+    hide_memfd_end = 0;
+    hide_memfd_sealed = false;
+    LOGW("anonymous memory: incomplete pass; a later lifecycle hook may retry");
+  }
+
   LOGI("anonymous memory: hid %zu/%zu private module mapping(s)", hidden, total);
   return complete;
 }

@@ -4,7 +4,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PROCESS_NAME_MAX_LEN 256 + 1
+#define PROCESS_NAME_MAX_LEN (256 + 1)
+#define REZYGISK_MAX_MODULES 256u
+#define MEOW_WHEEL_MODULE_NAME "meow-wheel"
+#define MEOW_WHEEL_BUILTIN_PATH "@builtin/meow-wheel"
+#define TREAT_WHEEL_MODULE_NAME "treat_wheel"
 
 #define ZYGOTE_INJECTED 4
 #define DAEMON_SET_INFO 6

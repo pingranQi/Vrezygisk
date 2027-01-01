@@ -118,7 +118,8 @@ DCL_PRE_POST(nativeForkSystemServer);
 #undef DCL_PRE_POST
 
 static inline bool is_zygote_child(struct zygisk_context *ctx) {
-  return ctx->pid <= 0;
+  /* fork() returns 0 only in the child; -1 is a failed fork, not a child. */
+  return ctx->pid == 0;
 }
 
 struct plt_hook_entry {
@@ -147,6 +148,22 @@ size_t zygisk_module_length = 0;
 
 static bool should_unmap_zygisk = false;
 static bool enable_unloader = false;
+
+/* Built-in Meow Wheel is statically linked into both the provider and zygiskd. */
+extern void meow_wheel_module_entry(void *api, JNIEnv *env);
+extern void meow_wheel_zygote_init(void);
+extern void meow_wheel_before_provider_unmap(void);
+extern void do_deinitialize(void);
+
+static bool wheel_active = false;
+static bool wheel_initialized = false;
+static struct rezygisk_api *wheel_host_api = NULL;
+
+/* Meow Wheel's bundled namespace client is routed through Vrezygiskd. */
+bool mw_rezygiskd_update_mns(enum mount_namespace_state mns_state,
+                             char *buf, size_t buf_size) {
+  return rezygiskd_update_mns(mns_state, buf, buf_size);
+}
 
 /* INFO: Helper function to add to PLT hook list */
 static bool plt_hook_list_add(const char *lib_path, const char *symbol, void *new_func, void **backup) {
@@ -341,6 +358,14 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
       plti_deinit(&plti_ctx);
 
       return res;
+    }
+
+    /* Meow Wheel initialized zygote-global state even before app callbacks run. */
+    if (wheel_initialized) {
+      if (wheel_active) meow_wheel_before_provider_unmap();
+      else do_deinitialize();
+      wheel_initialized = false;
+      wheel_active = false;
     }
 
     /* INFO: Modules might use libzygisk.so after postAppSpecialize. We can only
@@ -1109,6 +1134,97 @@ bool rezygisk_module_register(struct rezygisk_api *api, struct rezygisk_abi cons
   return true;
 }
 
+/*
+ * Meow Wheel's api_table is ABI-compatible in field order, but two callbacks
+ * have different C signatures from ReZygisk v5. Keep a typed bridge rather
+ * than exposing incompatible function pointers directly.
+ */
+struct meow_wheel_module_abi {
+  long api_version;
+  void *impl;
+  void (*pre_app_specialize)(void *, void *);
+  void (*post_app_specialize)(void *, const void *);
+  void (*pre_server_specialize)(void *, void *);
+  void (*post_server_specialize)(void *, const void *);
+};
+
+struct meow_wheel_api_bridge {
+  void *impl;
+  bool (*registerModule)(struct meow_wheel_api_bridge *,
+                         struct meow_wheel_module_abi *);
+  void (*hookJniNativeMethods)(JNIEnv *, const char *, JNINativeMethod *, int);
+  void (*pltHookRegister)(dev_t, ino_t, const char *, void *, void **);
+  bool (*exemptFd)(int);
+  bool (*pltHookCommit)(void);
+  int (*connectCompanion)(void *);
+  void (*setOption)(void *, int);
+  int (*getModuleDir)(void *);
+  uint32_t (*getFlags)(void *);
+};
+
+static struct meow_wheel_api_bridge wheel_api_bridge;
+
+static bool wheel_api_exempt_fd(int fd) {
+  if (wheel_host_api == NULL || wheel_host_api->exempt_fd == NULL)
+    return false;
+  wheel_host_api->exempt_fd(fd);
+  return true;
+}
+
+static void wheel_api_set_option(void *id, int option) {
+  if (wheel_host_api == NULL || wheel_host_api->set_option == NULL)
+    return;
+
+  /* The built-in Wheel lives inside libzygisk.so and cannot dlclose itself. */
+  if (option == DLCLOSE_MODULE_LIBRARY)
+    return;
+  if (option != FORCE_DENYLIST_UNMOUNT)
+    return;
+
+  wheel_host_api->set_option(id, FORCE_DENYLIST_UNMOUNT);
+}
+
+static uint32_t wheel_api_get_flags(void *id __attribute__((unused))) {
+  if (wheel_host_api == NULL || wheel_host_api->get_flags == NULL)
+    return 0;
+  return wheel_host_api->get_flags();
+}
+
+static bool wheel_api_register_module(struct meow_wheel_api_bridge *bridge,
+                                      struct meow_wheel_module_abi *target) {
+  if (bridge == NULL || wheel_host_api == NULL || target == NULL)
+    return false;
+
+  /*
+   * Register directly against the provider-owned API table. This keeps the
+   * module callbacks and impl handle in the persistent rezygisk_module entry.
+   */
+  if (!rezygisk_module_register(
+          wheel_host_api, (const struct rezygisk_abi *)target))
+    return false;
+
+  bridge->hookJniNativeMethods = wheel_host_api->hook_jni_native_methods;
+  bridge->pltHookRegister = wheel_host_api->plt_hook_register_v4;
+  bridge->exemptFd = wheel_api_exempt_fd;
+  bridge->pltHookCommit = wheel_host_api->plt_hook_commit;
+  bridge->connectCompanion = wheel_host_api->connect_companion;
+  bridge->setOption = wheel_api_set_option;
+  bridge->getModuleDir = wheel_host_api->get_module_dir;
+  bridge->getFlags = wheel_api_get_flags;
+  return true;
+}
+
+static void wheel_module_entry(void *module_api, void *env) {
+  wheel_host_api = (struct rezygisk_api *)module_api;
+  memset(&wheel_api_bridge, 0, sizeof(wheel_api_bridge));
+  wheel_api_bridge.impl = wheel_host_api->impl;
+  wheel_api_bridge.registerModule = wheel_api_register_module;
+  wheel_api_bridge.exemptFd = wheel_api_exempt_fd;
+  wheel_api_bridge.setOption = wheel_api_set_option;
+  wheel_api_bridge.getFlags = wheel_api_get_flags;
+  meow_wheel_module_entry(&wheel_api_bridge, (JNIEnv *)env);
+}
+
 /* INFO: Signal mask helper */
 static int sigmask(int how, int signum) {
   sigset_t set;
@@ -1238,7 +1354,14 @@ static bool load_modules_only(void) {
     return false;
   }
 
-  zygisk_modules = (struct rezygisk_module *)malloc(ms.modules_count * sizeof(struct rezygisk_module));
+  if (ms.modules_count == 0) {
+    /* malloc(0) may legally return NULL; an empty module list is not an error. */
+    free_modules(&ms);
+    return true;
+  }
+
+  zygisk_modules = (struct rezygisk_module *)calloc(
+      ms.modules_count, sizeof(struct rezygisk_module));
   if (!zygisk_modules) {
     LOGE("Failed to allocate memory for modules");
 
@@ -1253,7 +1376,31 @@ static bool load_modules_only(void) {
     memset(current, 0, sizeof(*current));
     const char *lib_path = ms.modules[i];
 
-    if (!csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path)) {
+    if (strcmp(lib_path, "@builtin/meow-wheel") == 0) {
+      current->name = "Meow Wheel";
+      current->builtin = true;
+      current->api.register_module = rezygisk_module_register;
+      current->api.impl = ENCODE_ID((void *)zygisk_module_length);
+      current->zygisk_module_entry = wheel_module_entry;
+
+      int module_dir_fd = rezygiskd_get_module_dir(zygisk_module_length);
+      if (module_dir_fd >= 0) {
+        if (!rz_app_policy_load(module_dir_fd, &current->app_policy))
+          LOGW("Built-in Meow Wheel app policy invalid; using allow-all");
+        close(module_dir_fd);
+      } else {
+        memset(&current->app_policy, 0, sizeof(current->app_policy));
+      }
+
+      current->unload = false;
+      LOGI("Loaded built-in module [%s] at index %zu", current->name,
+           zygisk_module_length);
+      zygisk_module_length++;
+      continue;
+    }
+
+    /* External module names must not point into ms.modules, which is freed below. */
+    if (!csoloader_load(&current->lib, lib_path)) {
       LOGE("Failed to load module [%s]", lib_path);
 
       /* INFO: In case a module failed to load, update the list of available modules
@@ -1325,7 +1472,17 @@ static void rz_run_modules_pre(struct zygisk_context *ctx) {
     if (FLAG_GET(ctx, APP_SPECIALIZE) &&
         !rz_app_policy_match(&zygisk_modules[i].app_policy, ctx->app_package)) continue;
 
-    rz_module_call_on_load(&zygisk_modules[i], ctx->env);
+    struct rezygisk_module *module = &zygisk_modules[i];
+    if (module->builtin) {
+      /*
+       * Do not probe /data/adb/treat_wheel from Zygote: SELinux may deny it.
+       * The built-in companion reads the state file in the root daemon domain
+       * and reports the configured ignoring state through Wheel's protocol.
+       */
+      wheel_active = true;
+    }
+
+    rz_module_call_on_load(module, ctx->env);
 
     if (FLAG_GET(ctx, APP_SPECIALIZE))
       rz_module_call_pre_app_specialize(&zygisk_modules[i], ctx->args.app);
@@ -1341,12 +1498,18 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
   for (size_t i = 0; i < zygisk_module_length; i++) {
     struct rezygisk_module *m = &zygisk_modules[i];
 
+    /* Skip post callbacks when app policy prevented the built-in pre callback. */
+    if (m->builtin && !wheel_active) continue;
+
     if (FLAG_GET(ctx, APP_SPECIALIZE)) {
       if (FLAG_GET(ctx, APP_MODULES_STARTED) &&
           rz_app_policy_match(&m->app_policy, ctx->app_package))
         rz_module_call_post_app_specialize(m, ctx->args.app);
     }
     else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)) rz_module_call_post_server_specialize(m, ctx->args.server);
+
+    /* A built-in module is part of libzygisk.so, not a CSOLoader image. */
+    if (m->builtin) continue;
 
     if (!m->unload) {
       LOGD("Abandoning module library at %p", &m->lib);
@@ -1498,8 +1661,20 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
     update_mnt_ns(Clean, false);
 }
 
+static void rz_release_process_name(struct zygisk_context *ctx) {
+  if (ctx->process == NULL) return;
+
+  (*ctx->env)->ReleaseStringUTFChars(
+      ctx->env, *ctx->args.app->nice_name, ctx->process);
+  ctx->process = NULL;
+}
+
 static void rz_app_specialize_post(struct zygisk_context *ctx) {
   rz_run_modules_post(ctx);
+
+  /* Restore the manager-visible environment after specialization rebuilds it. */
+  if ((ctx->info_flags & PROCESS_IS_MANAGER) == PROCESS_IS_MANAGER)
+    setenv("ZYGISK_ENABLED", "1", 1);
 
   /* Module mappings are only final after callbacks. Hide private /data/adb
    * mappings in processes whose mount namespace was reverted. */
@@ -1508,8 +1683,8 @@ static void rz_app_specialize_post(struct zygisk_context *ctx) {
     LOGW("Failed to hide private module mappings");
   }
 
-  /* INFO: Allow the process name string to be released */
-  (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->nice_name, ctx->process);
+  /* Child releases its UTF chars after all module callbacks have finished. */
+  rz_release_process_name(ctx);
   g_ctx = NULL;
 }
 
@@ -1564,6 +1739,9 @@ static void rz_nativeForkAndSpecialize_post(struct zygisk_context *ctx) {
   if (ctx->pid == 0) {
     LOGV("post forkAndSpecialize [%s]", ctx->process);
     rz_app_specialize_post(ctx);
+  } else {
+    /* Parent (and fork-failure) path must release the pre-fork JNI string too. */
+    rz_release_process_name(ctx);
   }
 
   rz_fork_post(ctx);
@@ -1713,6 +1891,9 @@ static void hook_unloader(void) {
   /* INFO: Load modules early on (before system server fork) to spread through all Zygotes */
   if (!load_modules_only()) {
     LOGE("Failed to load modules in hook_unloader");
+  } else {
+    meow_wheel_zygote_init();
+    wheel_initialized = true;
   }
 
   LOGD("ReZygisk unloader hooked successfully");

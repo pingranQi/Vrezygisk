@@ -92,6 +92,14 @@ static void test_invalid_and_duplicate_registration(void) {
   assert(monitor_event_loop_register(&loop, on_readable, pair[0], EPOLLIN) == -1);
   assert(errno == EEXIST);
 
+  assert(monitor_event_loop_unregister(&loop, pair[0]) == 0);
+  assert(loop.source_count == 0);
+  assert(monitor_event_loop_unregister(&loop, pair[0]) == -1);
+  assert(errno == ENOENT);
+  /* Re-registering the same numeric fd must now be allowed. */
+  assert(monitor_event_loop_register(&loop, on_readable, pair[0], EPOLLIN) == 0);
+  assert(monitor_event_loop_unregister(&loop, pair[0]) == 0);
+
   monitor_event_loop_destroy(&loop);
   close(pair[0]);
   close(pair[1]);

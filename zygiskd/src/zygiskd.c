@@ -179,7 +179,17 @@ static void load_modules(struct Context *restrict context) {
   struct dirent *entry;
   while ((entry = readdir(dir)) != NULL) {
     if (entry->d_type != DT_DIR) continue; /* INFO: Only directories */
-    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strcmp(entry->d_name, "rezygisk") == 0) continue;
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ||
+        strcmp(entry->d_name, "rezygisk") == 0 ||
+        strcmp(entry->d_name, TREAT_WHEEL_MODULE_NAME) == 0 ||
+        strcmp(entry->d_name, MEOW_WHEEL_MODULE_NAME) == 0)
+      continue;
+
+    /* Reserve one daemon slot for the built-in Meow Wheel module. */
+    if (context->len >= REZYGISK_MAX_MODULES - 1u) {
+      LOGW("Module limit reached; remaining external Zygisk modules are skipped");
+      break;
+    }
 
     char *name = entry->d_name;
     char so_path[PATH_MAX];
@@ -248,6 +258,30 @@ static void load_modules(struct Context *restrict context) {
   }
 
   closedir(dir);
+
+  /* Expose the statically-linked Meow Wheel as a normal indexed module. */
+  if (context->len < REZYGISK_MAX_MODULES) {
+    struct Module *tmp_modules = realloc(
+        context->modules, (context->len + 1) * sizeof(struct Module));
+    if (tmp_modules == NULL) {
+      LOGE("Failed reserving the built-in Meow Wheel module slot");
+      return;
+    }
+
+    char *wheel_name = strdup(MEOW_WHEEL_MODULE_NAME);
+    if (wheel_name == NULL) {
+      LOGE("Failed allocating the built-in Meow Wheel module name");
+      context->modules = tmp_modules;
+      return;
+    }
+
+    context->modules = tmp_modules;
+    context->modules[context->len].name = wheel_name;
+    context->modules[context->len].lib_fd = -1;
+    context->modules[context->len].companion = -1;
+    context->len++;
+    LOGI("Registered built-in module %s", MEOW_WHEEL_MODULE_NAME);
+  }
 }
 
 static void free_modules(struct Context *restrict context) {
@@ -312,7 +346,8 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
       return -1;
     }
 
-    if (write_fd(daemon_fd, lib_fd) == -1) {
+    /* Built-in modules resolve their companion entry by name and have no library fd. */
+    if (lib_fd >= 0 && write_fd(daemon_fd, lib_fd) == -1) {
       LOGE("Failed sending library fd.");
 
       close(daemon_fd);
@@ -634,7 +669,13 @@ void zygiskd_start(char *restrict argv[]) {
 
         for (size_t i = 0; i < clen; i++) {
           char lib_path[PATH_MAX];
-          snprintf(lib_path, PATH_MAX, "/data/adb/modules/%s/zygisk/" ARCH_STR ".so", context.modules[i].name);
+          if (strcmp(context.modules[i].name, MEOW_WHEEL_MODULE_NAME) == 0) {
+            snprintf(lib_path, sizeof(lib_path), "%s", MEOW_WHEEL_BUILTIN_PATH);
+          } else {
+            snprintf(lib_path, sizeof(lib_path),
+                     "/data/adb/modules/%s/zygisk/" ARCH_STR ".so",
+                     context.modules[i].name);
+          }
 
           if (write_string(client_fd, lib_path) == -1) {
             LOGE("Failed writing module path.");
@@ -723,9 +764,15 @@ void zygiskd_start(char *restrict argv[]) {
         }
 
         char module_dir[PATH_MAX];
-        snprintf(module_dir, PATH_MAX, "%s/%s", PATH_MODULES_DIR, context.modules[index].name);
+        if (strcmp(context.modules[index].name, MEOW_WHEEL_MODULE_NAME) == 0) {
+          snprintf(module_dir, sizeof(module_dir), "%s/rezygisk/meow-wheel",
+                   PATH_MODULES_DIR);
+        } else {
+          snprintf(module_dir, sizeof(module_dir), "%s/%s",
+                   PATH_MODULES_DIR, context.modules[index].name);
+        }
 
-        int fd = open(module_dir, O_RDONLY);
+        int fd = open(module_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd == -1) {
           LOGE("Failed opening module directory \"%s\": %s", module_dir, strerror(errno));
 
