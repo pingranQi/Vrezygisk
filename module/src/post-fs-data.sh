@@ -9,20 +9,6 @@ fi
 
 cd "$MODDIR"
 
-# Magisk compatibility: trigger classic Zygisk module lifecycle scripts.
-if [ -n "$(which magisk 2>/dev/null || true)" ]; then
-  for file in ../*; do
-    if [ -d "$file" ] && [ -d "$file/zygisk" ] && [ ! -f "$file/disable" ]; then
-      if [ -f "$file/post-fs-data.sh" ]; then
-        cd "$file"
-        log -p i -t "zygisk-sh" "Manually trigger post-fs-data.sh for $file"
-        sh "$(realpath ./post-fs-data.sh)" || true
-        cd "$MODDIR"
-      fi
-    fi
-  done
-fi
-
 create_sys_perm() {
   mkdir -p "$1"
   chmod 555 "$1"
@@ -66,4 +52,20 @@ esac
 
 log -p i -t "rezygisk" "Starting ARM64 ptrace monitor ($*)"
 "$MODDIR/bin/zygisk-ptrace64" monitor &
+
+# Start tracing before invoking compatibility scripts; slow modules must not
+# delay installation of PTRACE_O_TRACEFORK on init.
+if [ -n "$(which magisk 2>/dev/null || true)" ]; then
+  for file in ../*; do
+    if [ -d "$file" ] && [ -d "$file/zygisk" ] && [ ! -f "$file/disable" ]; then
+      if [ -f "$file/post-fs-data.sh" ]; then
+        cd "$file"
+        log -p i -t "zygisk-sh" "Manually trigger post-fs-data.sh for $file"
+        sh "$(realpath ./post-fs-data.sh)" || true
+        cd "$MODDIR"
+      fi
+    fi
+  done
+fi
+
 exit 0

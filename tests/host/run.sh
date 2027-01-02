@@ -41,6 +41,10 @@ build_and_run() {
   "$ROOT_DIR/tests/host/test_magisk_query.c" -o "$TMP_DIR/test_magisk_query"
 "$TMP_DIR/test_magisk_query"
 
+# P1: ptrace tracee tracking survives growth, removal, and reuse.
+"$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_tracee_tracker.c" -o "$TMP_DIR/test_tracee_tracker"
+"$TMP_DIR/test_tracee_tracker"
+
 # P1: monitor state machine and epoll/eventfd lifecycle regression tests.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_monitor_state.c" -o "$TMP_DIR/test_monitor_state"
 "$TMP_DIR/test_monitor_state"

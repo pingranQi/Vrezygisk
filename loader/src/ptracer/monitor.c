@@ -23,6 +23,7 @@
 #include "monitor.h"
 #include "monitor_event_loop.h"
 #include "monitor_state.h"
+#include "tracee_tracker.h"
 #include "zygote_targets.h"
 
 #define SOCKET_NAME "init_monitor"
@@ -648,8 +649,7 @@ int sigchld_signal_fd;
 struct signalfd_siginfo sigchld_fdsi;
 int sigchld_status;
 
-pid_t *sigchld_process;
-size_t sigchld_process_count = 0;
+static struct tracee_tracker sigchld_processes;
 
 static bool claim_init_tracer() {
   if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
@@ -671,8 +671,17 @@ static bool claim_init_tracer() {
   return true;
 }
 
+static void release_traced_process(pid_t pid, bool detach) {
+  (void)tracee_tracker_remove(&sigchld_processes, pid);
+  if (!detach) return;
+
+  if (ptrace(PTRACE_DETACH, pid, 0, 0) == -1 && errno != ESRCH)
+    PLOGE("failed to detach process %d during monitor cleanup", pid);
+}
+
 bool sigchld_listener_init() {
-  sigchld_process = NULL;
+  tracee_tracker_destroy(&sigchld_processes);
+  tracee_tracker_init(&sigchld_processes);
 
   sigset_t mask;
   sigemptyset(&mask);
@@ -765,48 +774,34 @@ void sigchld_listener_callback() {
       CHECK_DAEMON_EXIT(64)
       CHECK_DAEMON_EXIT(32)
 
-      pid_t state = 0;
-      for (size_t i = 0; i < sigchld_process_count; i++) {
-        if (sigchld_process[i] != pid) continue;
-
-        state = sigchld_process[i];
-
-        break;
-      }
-
-      if (state == 0) {
+      if (!tracee_tracker_contains(&sigchld_processes, (pid_t)pid)) {
         LOGV("New process %d attached", pid);
 
-        for (size_t i = 0; i < sigchld_process_count; i++) {
-          if (sigchld_process[i] != 0) continue;
-
-          sigchld_process[i] = pid;
-
-          goto ptrace_process;
-        }
-
-        pid_t *new_sigchld_process = (pid_t *)realloc(sigchld_process, sizeof(pid_t) * (sigchld_process_count + 1));
-        if (new_sigchld_process == NULL) {
-          PLOGE("realloc sigchld_process");
-
+        if (!tracee_tracker_add(&sigchld_processes, (pid_t)pid)) {
+          PLOGE("track newly attached process %d", pid);
+          release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
           continue;
         }
-        sigchld_process = new_sigchld_process;
 
-        sigchld_process[sigchld_process_count] = pid;
-        sigchld_process_count++;
+        if (ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEEXEC) == -1) {
+          PLOGE("PTRACE_SETOPTIONS for new process %d", pid);
+          release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+          continue;
+        }
 
-        ptrace_process:
-
-        ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEEXEC);
-        ptrace(PTRACE_CONT, pid, 0, 0);
+        if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
+          PLOGE("PTRACE_CONT for new process %d", pid);
+          release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+          continue;
+        }
 
         continue;
       } else {
         if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_EXEC)) {
           char program[PATH_MAX];
           if (get_program(pid, program, sizeof(program)) == -1) {
-            LOGW("failed to get program %d", pid);
+            LOGW("failed to get program %d; releasing ptrace stop", pid);
+            release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
 
             continue;
           }
@@ -838,7 +833,10 @@ void sigchld_listener_callback() {
               }
 
               LOGD("Detaching %d", pid);
-              ptrace(PTRACE_DETACH, pid, 0, SIGSTOP);
+              if (ptrace(PTRACE_DETACH, pid, 0, SIGSTOP) == -1) {
+                PLOGE("PTRACE_DETACH before spawning zygote tracer %d", pid);
+                break;
+              }
 
               {
                 sigchld_status = 0;
@@ -857,14 +855,14 @@ void sigchld_listener_callback() {
                     execl(tracer, basename(tracer), "trace", pid_str, NULL);
                   }
 
-                  PLOGE("exec");
-
-                  kill(pid, SIGKILL);
-                  exit(1);
+                  PLOGE("exec zygote tracer failed; resuming process %d", pid);
+                  if (kill(pid, SIGCONT) == -1 && errno != ESRCH)
+                    PLOGE("SIGCONT after tracer exec failure for %d", pid);
+                  _exit(1);
                 } else if (p == -1) {
-                  PLOGE("fork");
-
-                  kill(pid, SIGKILL);
+                  PLOGE("fork zygote tracer");
+                  if (kill(pid, SIGCONT) == -1 && errno != ESRCH)
+                    PLOGE("SIGCONT after tracer fork failure for %d", pid);
                 }
               }
             }
@@ -876,19 +874,9 @@ void sigchld_listener_callback() {
           LOGW("process %d received unknown sigchld_status %s", pid, status_str);
         }
 
-        for (size_t i = 0; i < sigchld_process_count; i++) {
-          if (sigchld_process[i] != pid) continue;
-
-          sigchld_process[i] = 0;
-
-          break;
-        }
-
-        if (WIFSTOPPED(sigchld_status)) {
+        if (WIFSTOPPED(sigchld_status))
           LOGV("detach process %d", pid);
-
-          ptrace(PTRACE_DETACH, pid, 0, 0);
-        }
+        release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
       }
     }
   }
@@ -898,9 +886,7 @@ void sigchld_listener_stop() {
   if (sigchld_signal_fd >= 0) close(sigchld_signal_fd);
   sigchld_signal_fd = -1;
 
-  if (sigchld_process != NULL) free(sigchld_process);
-  sigchld_process = NULL;
-  sigchld_process_count = 0;
+  tracee_tracker_destroy(&sigchld_processes);
 }
 
 static char pre_section[1024];
