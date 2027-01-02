@@ -41,6 +41,9 @@ build_and_run() {
   "$ROOT_DIR/tests/host/test_magisk_query.c" -o "$TMP_DIR/test_magisk_query"
 "$TMP_DIR/test_magisk_query"
 
+# P1: waitpid retries EINTR and preserves target stop/exit status.
+build_and_run test_waitpid_retry "$ROOT_DIR/tests/host/test_waitpid_retry.c"
+
 # P1: ptrace tracee tracking survives growth, removal, and reuse.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_tracee_tracker.c" -o "$TMP_DIR/test_tracee_tracker"
 "$TMP_DIR/test_tracee_tracker"
