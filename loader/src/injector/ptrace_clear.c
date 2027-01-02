@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -17,7 +18,7 @@
 #include "ptrace_clear.h"
 
 static bool seccomp_filters_visible() {
-  FILE *status_file = fopen("/proc/self/status", "r");
+  FILE *status_file = fopen("/proc/self/status", "re");
   if (!status_file) {
     PLOGE("open /proc/self/status");
 
@@ -46,7 +47,7 @@ void perform_ptrace_message_clear() {
     return;
   }
 
-  int rnd_fd = open("/dev/urandom", O_RDONLY);
+  int rnd_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
   if (rnd_fd == -1) {
     PLOGE("open /dev/urandom");
 
@@ -56,12 +57,18 @@ void perform_ptrace_message_clear() {
   /* INFO: Randomize args so that userspace apps can't trigger it to
              detect ReZygisk (even more easily). */
   uint32_t args[4] = { 0 };
-  if (read(rnd_fd, &args, sizeof(args)) != sizeof(args)) {
-    PLOGE("read /dev/urandom");
-
-    close(rnd_fd);
-
-    return;
+  size_t bytes_read = 0;
+  while (bytes_read < sizeof(args)) {
+    ssize_t ret = read(rnd_fd, (uint8_t *)args + bytes_read,
+                       sizeof(args) - bytes_read);
+    if (ret == -1 && errno == EINTR) continue;
+    if (ret <= 0) {
+      if (ret == 0) errno = EIO;
+      PLOGE("read /dev/urandom");
+      close(rnd_fd);
+      return;
+    }
+    bytes_read += (size_t)ret;
   }
 
   close(rnd_fd);
