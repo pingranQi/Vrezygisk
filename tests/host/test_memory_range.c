@@ -32,6 +32,13 @@ static void test_page_span(void) {
 
   assert(memory_range_page_span(0x2001, 0x1000, 0x1000, &start, &length));
   assert(start == 0x2000 && length == 0x2000);
+
+  /* Android 16 KB kernels: exact and cross-page spans must stay bounded. */
+  assert(memory_range_page_span(0x12345, 1, 16384, &start, &length));
+  assert(start == 0x10000 && length == 16384);
+
+  assert(memory_range_page_span(0x13fff, 2, 16384, &start, &length));
+  assert(start == 0x10000 && length == 32768);
 }
 
 static void test_reject_invalid_inputs(void) {
