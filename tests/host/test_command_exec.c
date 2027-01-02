@@ -58,6 +58,36 @@ static void test_accepts_empty_output(void) {
   assert(output[0] == '\0');
 }
 
+static pid_t spawn_text_writer(int fd, const char *text) {
+  pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    size_t length = strlen(text);
+    size_t written = 0;
+    while (written < length) {
+      ssize_t count = write(fd, text + written, length - written);
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) _exit(126);
+      written += (size_t)count;
+    }
+    close(fd);
+    _exit(0);
+  }
+  return child;
+}
+
+static void test_trims_trailing_line_endings(void) {
+  int pipe_fds[2];
+  assert(pipe(pipe_fds) == 0);
+
+  pid_t child = spawn_text_writer(pipe_fds[1], "value=com.example.manager\r\n");
+  close(pipe_fds[1]);
+
+  char output[64];
+  assert(read_command_output(pipe_fds[0], child, output, sizeof(output)));
+  assert(strcmp(output, "value=com.example.manager") == 0);
+}
+
 static void test_rejects_nonzero_child_exit(void) {
   int pipe_fds[2];
   assert(pipe(pipe_fds) == 0);
@@ -75,6 +105,7 @@ static void test_rejects_nonzero_child_exit(void) {
 int main(void) {
   test_drains_large_output_and_bounds_buffer();
   test_accepts_empty_output();
+  test_trims_trailing_line_endings();
   test_rejects_nonzero_child_exit();
   puts("test_command_exec: all tests passed");
   return 0;
