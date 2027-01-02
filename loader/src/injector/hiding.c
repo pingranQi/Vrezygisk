@@ -223,7 +223,7 @@ static void mark_mapping_dontdump(void *address, size_t length,
                                   const char *path) {
 #ifdef MADV_DONTDUMP
   if (madvise(address, length, MADV_DONTDUMP) == -1)
-    PLOGE("anonymous memory: MADV_DONTDUMP for %s (non-fatal)", path);
+    PLOGW("anonymous memory: MADV_DONTDUMP for %s (non-fatal)", path);
 #else
   (void)address;
   (void)length;
@@ -561,6 +561,8 @@ static bool hide_one_map(const struct hide_target *target) {
     memcpy(file_copy, copy, target->size);
     if (checked_mprotect(file_copy, target->size, target->perms) == -1) {
       PLOGE("anonymous memory: set memfd permissions for %s", target->path);
+      if (checked_mprotect(file_copy, target->size, PROT_READ | PROT_WRITE) == 0)
+        memset(file_copy, 0, target->size);
       (void)checked_munmap(file_copy, target->size);
       (void)checked_ftruncate(fd, offset);
       goto cleanup;
