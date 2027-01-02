@@ -223,7 +223,8 @@ static void mark_mapping_dontdump(void *address, size_t length,
                                   const char *path) {
 #ifdef MADV_DONTDUMP
   if (madvise(address, length, MADV_DONTDUMP) == -1)
-    PLOGW("anonymous memory: MADV_DONTDUMP for %s (non-fatal)", path);
+    LOGW("anonymous memory: MADV_DONTDUMP for %s failed with %d: %s (non-fatal)",
+         path, errno, strerror(errno));
 #else
   (void)address;
   (void)length;
