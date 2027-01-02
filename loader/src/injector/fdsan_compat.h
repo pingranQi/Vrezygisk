@@ -3,6 +3,7 @@
 #define VREZYGISK_FDSAN_COMPAT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef int (*rz_fdsan_get_error_level_fn)(void);
 typedef void (*rz_fdsan_set_error_level_fn)(int error_level);
