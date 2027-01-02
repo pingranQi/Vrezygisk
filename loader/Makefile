@@ -24,8 +24,10 @@ endif
 
 # Emit PAC return-address sequences and BTI landing pads for loader-owned ARM64 objects.
 # Vendored PLT/CSO loader archives remain unchanged; do not force a misleading BTI ELF property.
+# -mno-outline-atomics keeps ARM64 atomics inline (LL/SC) without compiler-rt's
+# outline helper constructors running in .init_array at startup.
 ifeq ($(ARCH),arm64-v8a)
-	BRANCH_PROTECTION_CFLAGS = -mbranch-protection=standard
+	BRANCH_PROTECTION_CFLAGS = -mbranch-protection=standard -mno-outline-atomics
 else
 	BRANCH_PROTECTION_CFLAGS =
 endif
@@ -129,9 +131,9 @@ $(LIBPTRACE): $(PTRACER_OBJS) $(LIBCOMMON)
 $(LIBZYGISK_STRIPPED): $(LIBZYGISK)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	$(STRIP) --strip-all --remove-section=.comment $@
+	$(STRIP) --strip-all --remove-section=.comment --remove-section=.ARM.attributes --remove-section=.riscv.attributes $@
 
 $(LIBPTRACE_STRIPPED): $(LIBPTRACE)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	$(STRIP) --strip-all --remove-section=.comment $@
+	$(STRIP) --strip-all --remove-section=.comment --remove-section=.ARM.attributes --remove-section=.riscv.attributes $@
