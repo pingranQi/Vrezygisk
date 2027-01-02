@@ -1123,13 +1123,13 @@ void sigchld_listener_callback() {
 
         if (ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEEXEC) == -1) {
           PLOGE("PTRACE_SETOPTIONS for new process %d", pid);
-          release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+          release_traced_process((pid_t)pid, sigchld_status);
           continue;
         }
 
         if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
           PLOGE("PTRACE_CONT for new process %d", pid);
-          release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+          release_traced_process((pid_t)pid, sigchld_status);
           continue;
         }
 
@@ -1139,7 +1139,7 @@ void sigchld_listener_callback() {
           char program[PATH_MAX];
           if (get_program(pid, program, sizeof(program)) == -1) {
             LOGW("failed to get program %d; releasing ptrace stop", pid);
-            release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+            release_traced_process((pid_t)pid, sigchld_status);
 
             continue;
           }
@@ -1234,7 +1234,7 @@ void sigchld_listener_callback() {
 
         if (WIFSTOPPED(sigchld_status))
           LOGV("detach process %d", pid);
-        release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+        release_traced_process((pid_t)pid, sigchld_status);
       }
     }
   }
