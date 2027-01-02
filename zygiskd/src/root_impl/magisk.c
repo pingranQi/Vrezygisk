@@ -172,18 +172,21 @@ enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
     "io.github.vvb2060.magisk",
     "io.github.seyud.weave"
   };
+  bool found_known_manager = false;
   for (size_t i = 0;
        i < sizeof(known_manager_packages) / sizeof(known_manager_packages[0]);
        ++i) {
     enum uid_manager_state result =
         manager_uid_matches_package(uid, known_manager_packages[i]);
-    if (result != UID_MANAGER_UNKNOWN) {
+    if (result == UID_MANAGER_YES) {
       LOGI("Detected Magisk Manager package: %s (uid=%u)",
            known_manager_packages[i], (unsigned int)uid);
-      return result;
+      return UID_MANAGER_YES;
     }
+    if (result == UID_MANAGER_NO) found_known_manager = true;
   }
 
+  if (found_known_manager) return UID_MANAGER_NO;
   LOGW("Unable to resolve the Magisk Manager UID; leaving it unclassified");
   return UID_MANAGER_UNKNOWN;
 }
