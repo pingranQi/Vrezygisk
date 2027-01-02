@@ -35,7 +35,10 @@ jobs:
 
       - name: Build flavor
         run: make ROOT_IMPL=${{ matrix.root_impl }} all
-\n      - name: Verify loader ELF SONAME and 16 KB page alignment\n        run: python3 tools/check_loader_elf.py build/${{ matrix.root_impl }}\n
+
+      - name: Verify loader ELF SONAME and 16 KB page alignment
+        run: python3 tools/check_loader_elf.py build/${{ matrix.root_impl }}
+
       - name: Verify archive layout
         shell: bash
         run: |
