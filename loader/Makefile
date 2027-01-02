@@ -10,17 +10,21 @@ ZKSU_VERSION ?= $(VER_NAME)-$(VER_CODE)-$(COMMIT_HASH)-$(BUILD_TYPE)
 
 ifeq ($(BUILD_TYPE),release)
 	TYPE_CFLAGS = -Os -fno-ident -flto -Wno-unused -Wno-unused-parameter       \
-				  -fvisibility=hidden -fno-unwind-tables \
+				  -fvisibility=hidden -fmerge-all-constants                     \
+				  -fno-semantic-interposition -fno-unwind-tables                  \
 				  -fno-asynchronous-unwind-tables -DNDEBUG
-	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--exclude-libs,ALL -Wl,--strip-all -flto
+	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--exclude-libs,ALL                \
+				 -Wl,--as-needed -Wl,--strip-all -flto
+	LIBZYGISK_TYPE_LDFLAGS = -Wl,--icf=safe
 else
 	TYPE_CFLAGS = -g -O0
 	TYPE_LDFLAGS = -Wl,--build-id=sha1
+	LIBZYGISK_TYPE_LDFLAGS =
 endif
 
 LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra                                 \
 				-fno-stack-protector -fomit-frame-pointer -Wno-builtin-macro-redefined \
-				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\"$(ZKSU_VERSION)\"
+				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\\\"$(ZKSU_VERSION)\\\"
 
 COMMON_LDFLAGS = -Wl,--no-rosegment                                                 \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
@@ -103,8 +107,9 @@ $(LIBCOMMON): $(COMMON_OBJS)
 $(LIBZYGISK): $(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB)
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) -fPIC -shared -Wl,-soname,libzygisk.so                            \
-		$(COMMON_LDFLAGS) $(TYPE_LDFLAGS) -Wl,--wrap=free -Wl,--wrap=realloc     \
-		-nostartfiles $(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB) \
+		$(COMMON_LDFLAGS) $(TYPE_LDFLAGS) $(LIBZYGISK_TYPE_LDFLAGS)             \
+		-Wl,--wrap=free -Wl,--wrap=realloc -nostartfiles                        \
+		$(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB)              \
 		-llog -lm -o $@
 
 $(LIBPTRACE): $(PTRACER_OBJS) $(LIBCOMMON)
@@ -115,9 +120,9 @@ $(LIBPTRACE): $(PTRACER_OBJS) $(LIBCOMMON)
 $(LIBZYGISK_STRIPPED): $(LIBZYGISK)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	$(STRIP) --strip-all $@
+	$(STRIP) --strip-all --remove-section=.comment $@
 
 $(LIBPTRACE_STRIPPED): $(LIBPTRACE)
 	@mkdir -p $(dir $@)
 	cp $< $@
-	$(STRIP) --strip-all $@
+	$(STRIP) --strip-all --remove-section=.comment $@
