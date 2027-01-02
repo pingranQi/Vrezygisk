@@ -15,6 +15,8 @@ DYNAMIC_ENTRY = struct.Struct("<qQ")
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
+PF_X = 1
+PF_W = 2
 DT_NULL = 0
 DT_STRTAB = 5
 DT_STRSZ = 10
@@ -126,8 +128,9 @@ def validate_elf(path: Path, expected_soname: str | None) -> None:
     if not load_segments:
         raise ElfValidationError(f"{path}: no PT_LOAD segments")
 
+    page_ranges = []
     for index, phdr in enumerate(load_segments):
-        _type, _flags, p_offset, p_vaddr, _paddr, _filesz, _memsz, p_align = phdr
+        _type, p_flags, p_offset, p_vaddr, _paddr, _filesz, p_memsz, p_align = phdr
         if p_align < PAGE_SIZE:
             raise ElfValidationError(
                 f"{path}: PT_LOAD[{index}] p_align=0x{p_align:x}, expected >= 0x{PAGE_SIZE:x}"
@@ -136,6 +139,21 @@ def validate_elf(path: Path, expected_soname: str | None) -> None:
             raise ElfValidationError(
                 f"{path}: PT_LOAD[{index}] p_offset/p_vaddr are not congruent for p_align=0x{p_align:x}"
             )
+        first_page = p_vaddr // PAGE_SIZE
+        end_page = (p_vaddr + p_memsz + PAGE_SIZE - 1) // PAGE_SIZE
+        page_ranges.append((index, p_flags, first_page, end_page))
+
+    for index, (left_idx, left_flags, left_start, left_end) in enumerate(page_ranges):
+        for right_idx, right_flags, right_start, right_end in page_ranges[index + 1:]:
+            overlap = left_start < right_end and right_start < left_end
+            rx_rw_conflict = (
+                (left_flags & PF_X and right_flags & PF_W)
+                or (left_flags & PF_W and right_flags & PF_X)
+            )
+            if overlap and rx_rw_conflict:
+                raise ElfValidationError(
+                    f"{path}: executable PT_LOAD[{left_idx}] and writable PT_LOAD[{right_idx}] share a 16 KB page"
+                )
 
     if expected_soname is not None:
         actual = get_soname(data, phdrs, path)
