@@ -215,6 +215,22 @@ static int checked_munmap(void *address, size_t length) {
   return munmap(address, length);
 }
 
+/*
+ * Exclude replacement VMAs from core dumps where the kernel supports it.
+ * This is advisory: unsupported kernels must not interrupt map replacement.
+ */
+static void mark_mapping_dontdump(void *address, size_t length,
+                                  const char *path) {
+#ifdef MADV_DONTDUMP
+  if (madvise(address, length, MADV_DONTDUMP) == -1)
+    PLOGE("anonymous memory: MADV_DONTDUMP for %s (non-fatal)", path);
+#else
+  (void)address;
+  (void)length;
+  (void)path;
+#endif
+}
+
 static bool map_is_a_trace(dev_t dev, ino_t inode, bool is_private,
                            const char *path, const struct hide_state *state) {
   if (!is_private || path == NULL || path[0] == '\0') return false;
@@ -488,6 +504,7 @@ static bool hide_one_map(const struct hide_target *target) {
     PLOGE("anonymous memory: allocate replacement for %s", target->path);
     return false;
   }
+  mark_mapping_dontdump(copy, target->size, target->path);
 
   bool original_made_readable = false;
   if (target->made_readable) {
@@ -539,6 +556,7 @@ static bool hide_one_map(const struct hide_target *target) {
       (void)checked_ftruncate(fd, offset);
       goto cleanup;
     }
+    mark_mapping_dontdump(file_copy, target->size, target->path);
 
     memcpy(file_copy, copy, target->size);
     if (checked_mprotect(file_copy, target->size, target->perms) == -1) {
