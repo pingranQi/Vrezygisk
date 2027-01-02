@@ -9,6 +9,28 @@ fi
 
 cd "$MODDIR"
 
+# Magisk may miss module sepolicy.rule loading on some configurations. Reapply
+# each statement separately so an unknown device-specific type does not skip
+# the remaining valid rules. KernelSU/APatch manage their policy separately.
+if [ -z "${KSU:-}" ] && [ -z "${APATCH:-}" ] &&
+   command -v magiskpolicy >/dev/null 2>&1 &&
+   [ -f "$MODDIR/sepolicy.rule" ]; then
+  magiskpolicy_bin=$(command -v magiskpolicy)
+  if sepolicy_result=$(sh "$MODDIR/apply-live-sepolicy.sh" \
+      "$MODDIR/sepolicy.rule" "$magiskpolicy_bin"); then
+    sepolicy_applied=${sepolicy_result%% *}
+    sepolicy_failed=${sepolicy_result#* }
+    log -p i -t "rezygisk" \
+      "Magisk live sepolicy: applied=$sepolicy_applied failed=$sepolicy_failed"
+    if [ "$sepolicy_failed" -gt 0 ]; then
+      log -p w -t "rezygisk" \
+        "Some live SELinux rules were rejected; inspect magiskpolicy/avc logs"
+    fi
+  else
+    log -p w -t "rezygisk" "Live SELinux policy helper failed; continuing boot"
+  fi
+fi
+
 create_sys_perm() {
   mkdir -p "$1"
   chmod 555 "$1"

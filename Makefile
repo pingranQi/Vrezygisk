@@ -86,7 +86,7 @@ $(MODULE_DONE): $(LOADER_DONE) $(ZYGISKD_DONE) $(MODULE_INPUTS)
 		sed -i 's@/main/update.json@/main/update-apatch.json@' $(MODULE_OUT)/module.prop; \
 		sed -i '/^managedFeatures=/d' $(MODULE_OUT)/module.prop; \
 	fi
-	@for script in customize.sh post-fs-data.sh service.sh uninstall.sh; do \
+	@for script in customize.sh post-fs-data.sh service.sh uninstall.sh apply-live-sepolicy.sh; do \
 		sed -e 's/@DEBUG@/$(if $(filter debug,$(BUILD_TYPE)),true,false)/g' \
 		    -e 's/@ROOT_IMPL@/$(ROOT_IMPL)/g' \
 		    -e 's/@MIN_APATCH_VERSION@/$(MIN_APATCH_VERSION)/g' \
