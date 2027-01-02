@@ -44,6 +44,9 @@ build_and_run() {
 # P1: waitpid retries EINTR and preserves target stop/exit status.
 build_and_run test_waitpid_retry "$ROOT_DIR/tests/host/test_waitpid_retry.c"
 
+# P1: Zygote child restores the bionic fdsan level after ReZygisk forks.
+build_and_run test_fdsan_compat "$ROOT_DIR/tests/host/test_fdsan_compat.c"
+
 # P1: ptrace tracee tracking survives growth, removal, and reuse.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_tracee_tracker.c" -o "$TMP_DIR/test_tracee_tracker"
 "$TMP_DIR/test_tracee_tracker"
