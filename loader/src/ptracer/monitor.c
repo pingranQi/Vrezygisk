@@ -27,6 +27,7 @@
 #include "monitor_event_loop.h"
 #include "monitor_state.h"
 #include "tracee_tracker.h"
+#include "waitpid_retry.h"
 #include "zygote_targets.h"
 
 #define SOCKET_NAME "init_monitor"
@@ -973,12 +974,39 @@ static bool claim_init_tracer() {
   return true;
 }
 
-static void release_traced_process(pid_t pid, bool detach) {
-  (void)tracee_tracker_remove(&sigchld_processes, pid);
-  if (!detach) return;
+static void release_traced_process(pid_t pid, int wait_status) {
+  if (!WIFSTOPPED(wait_status)) {
+    (void)tracee_tracker_remove(&sigchld_processes, pid);
+    return;
+  }
 
-  if (ptrace(PTRACE_DETACH, pid, 0, 0) == -1 && errno != ESRCH)
-    PLOGE("failed to detach process %d during monitor cleanup", pid);
+  /* Deliver genuine signal-delivery stops; suppress our synthetic SIGSTOP. */
+  int signal_to_deliver = 0;
+  if ((wait_status >> 16) == 0 && WSTOPSIG(wait_status) != SIGSTOP)
+    signal_to_deliver = WSTOPSIG(wait_status);
+
+  if (ptrace(PTRACE_DETACH, pid, 0, signal_to_deliver) == 0 ||
+      errno == ESRCH) {
+    (void)tracee_tracker_remove(&sigchld_processes, pid);
+    return;
+  }
+
+  PLOGE("PTRACE_DETACH for tracee %d", pid);
+
+  /*
+   * A failed detach must not silently orphan a ptrace-stopped task. Resume it
+   * and keep it tracked so later SIGCHLD/exec/exit events still have an owner.
+   */
+  if (ptrace(PTRACE_CONT, pid, 0, signal_to_deliver) == 0) {
+    LOGW("Detach failed for tracee %d; continued it and retained tracking", pid);
+    return;
+  }
+  if (errno == ESRCH) {
+    (void)tracee_tracker_remove(&sigchld_processes, pid);
+    return;
+  }
+
+  PLOGE("PTRACE_CONT recovery for tracee %d; retaining tracker entry", pid);
 }
 
 bool sigchld_listener_init() {
@@ -1029,10 +1057,9 @@ void sigchld_listener_callback() {
     }
 
     int pid;
-    while ((pid = waitpid(-1, &sigchld_status, __WALL | WNOHANG)) != 0) {
+    while ((pid = waitpid_retry(-1, &sigchld_status, __WALL | WNOHANG)) != 0) {
       if (pid == -1) {
-        if (errno == EINTR) continue;
-        if (tracing_state == STOPPED && errno == ECHILD) break;
+        if ((tracing_state == STOPPED || tracing_state == IDLE) && errno == ECHILD) break;
         PLOGE("waitpid");
         break;
       }
@@ -1090,7 +1117,7 @@ void sigchld_listener_callback() {
 
         if (!tracee_tracker_add(&sigchld_processes, (pid_t)pid)) {
           PLOGE("track newly attached process %d", pid);
-          release_traced_process((pid_t)pid, WIFSTOPPED(sigchld_status));
+          release_traced_process((pid_t)pid, sigchld_status);
           continue;
         }
 
@@ -1135,13 +1162,31 @@ void sigchld_listener_callback() {
                 record_zygote_process(&status64, (pid_t)pid);
               LOGD("Stopping %d (program: %s, tracer: %s)", pid, program, tracer);
 
-              kill(pid, SIGSTOP);
-              ptrace(PTRACE_CONT, pid, 0, 0);
-              waitpid(pid, &sigchld_status, __WALL);
+              if (kill(pid, SIGSTOP) == -1) {
+                PLOGE("SIGSTOP target process %d before tracer handoff", pid);
+                break;
+              }
+              if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
+                PLOGE("PTRACE_CONT target process %d before tracer handoff", pid);
+                break;
+              }
+
+              int stop_status = 0;
+              pid_t waited_pid = waitpid_retry(pid, &stop_status, __WALL);
+              if (waited_pid != pid) {
+                if (waited_pid == -1)
+                  PLOGE("waitpid target process %d before tracer handoff", pid);
+                else
+                  LOGE("waitpid returned %d for target process %d", waited_pid, pid);
+                break;
+              }
+              sigchld_status = stop_status;
 
               if (!STOPPED_WITH(SIGSTOP, 0)) {
-                LOGE("Failed to stop process %d", pid);
-
+                char stop_status_text[64];
+                parse_status(sigchld_status, stop_status_text, sizeof(stop_status_text));
+                LOGE("Target process %d did not stop with our SIGSTOP: %s",
+                     pid, stop_status_text);
                 break;
               }
 
