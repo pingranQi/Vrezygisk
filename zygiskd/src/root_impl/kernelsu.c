@@ -1,6 +1,7 @@
 #include <string.h>
 #include <errno.h>
 
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
@@ -129,6 +130,13 @@ void ksu_get_existence(struct root_impl_state *state) {
     else state->state = Abnormal;
 
     return;
+  }
+
+  /* Do not leak the KernelSU control descriptor through later execve calls. */
+  int descriptor_flags = fcntl(ksu_fd, F_GETFD);
+  if (descriptor_flags == -1 ||
+      fcntl(ksu_fd, F_SETFD, descriptor_flags | FD_CLOEXEC) == -1) {
+    LOGW("Failed to set FD_CLOEXEC on KernelSU driver fd: %s", strerror(errno));
   }
 
   if (access("/data/adb/ksu/bin/ksud", F_OK) == -1) {
