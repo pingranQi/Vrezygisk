@@ -22,9 +22,16 @@ else
 	LIBZYGISK_TYPE_LDFLAGS =
 endif
 
+ifeq ($(ARCH),arm64-v8a)
+	BRANCH_PROTECTION_CFLAGS = -mbranch-protection=standard
+else
+	BRANCH_PROTECTION_CFLAGS =
+endif
+
 LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra                                 \
 				-fno-stack-protector -fomit-frame-pointer -Wno-builtin-macro-redefined \
-				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\"$(ZKSU_VERSION)\"
+				'-D__FILE__=__FILE_NAME__' -DZKSU_VERSION=\\\"$(ZKSU_VERSION)\\\" \
+				$(BRANCH_PROTECTION_CFLAGS)
 
 COMMON_LDFLAGS = -Wl,--no-rosegment                                                 \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
