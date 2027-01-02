@@ -28,7 +28,7 @@ LOADER_CFLAGS = -std=c18 -D_GNU_SOURCE -Wall -Wextra                            
 
 COMMON_LDFLAGS = -Wl,--no-rosegment                                                 \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
-				 -Qunused-arguments -Wl,--gc-sections
+				 -Qunused-arguments -Wl,--gc-sections -Wl,-z,max-page-size=16384
 
 COMMON_SRCS = src/common/daemon.c src/common/elf_util.c   \
 			  src/common/misc.c src/common/socket_utils.c src/common/vexcore.c
@@ -106,7 +106,7 @@ $(LIBCOMMON): $(COMMON_OBJS)
 
 $(LIBZYGISK): $(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB)
 	@mkdir -p $(dir $@)
-	$(CC_ARCH) -fPIC -shared -Wl,-soname,libzygisk.so                            \
+	$(CC_ARCH) -fPIC -shared -Wl,-soname,libandroid_compat.so                            \
 		$(COMMON_LDFLAGS) $(TYPE_LDFLAGS) $(LIBZYGISK_TYPE_LDFLAGS)             \
 		-Wl,--wrap=free -Wl,--wrap=realloc -nostartfiles                        \
 		$(INJECTOR_OBJS) $(LIBCOMMON) $(PLTI_LIB) $(CSOLOADER_LIB)              \
