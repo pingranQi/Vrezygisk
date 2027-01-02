@@ -27,6 +27,7 @@
 #include "misc.h"
 #include "module.h"
 #include "app_policy.h"
+#include "fdsan_compat.h"
 
 #include "art_method.h"
 #include "cpp_strings.h"
@@ -1120,12 +1121,37 @@ static int sigmask(int how, int signum) {
 
 static bool load_modules_only(void);
 
+/*
+ * Resolve bionic fdsan hooks once during injector setup. Avoid dlsym on the
+ * fork hot path; older Android releases may not export these symbols.
+ */
+static struct rz_fdsan_api g_fdsan_api;
+
+static void resolve_fdsan_api(void) {
+  g_fdsan_api.get_error_level =
+      (rz_fdsan_get_error_level_fn)dlsym(RTLD_DEFAULT, "android_fdsan_get_error_level");
+  g_fdsan_api.set_error_level =
+      (rz_fdsan_set_error_level_fn)dlsym(RTLD_DEFAULT, "android_fdsan_set_error_level");
+
+  /* A partial API cannot safely preserve the inherited state. */
+  if (!g_fdsan_api.get_error_level || !g_fdsan_api.set_error_level) {
+    g_fdsan_api.get_error_level = NULL;
+    g_fdsan_api.set_error_level = NULL;
+  }
+}
+
 static void rz_fork_pre(struct zygisk_context *ctx) {
   /* INFO: Do our own fork before loading any 3rd party code.
               First block SIGCHLD, unblock after original fork is done.
   */
+  struct rz_fdsan_state fdsan_state = { 0 };
+  rz_fdsan_capture_state(&fdsan_state, &g_fdsan_api);
+
   sigmask(SIG_BLOCK, SIGCHLD);
   ctx->pid = new_fork();
+  /* bionic disables fdsan in fork children; restore Zygote's prior level. */
+  rz_fdsan_restore_child_state(&fdsan_state, ctx->pid, &g_fdsan_api);
+
   if (ctx->pid != 0 || FLAG_GET(ctx, SKIP_FD_SANITIZATION)) return;
 
   /* INFO: Record all open fds */
@@ -1687,6 +1713,7 @@ static bool hook_unregister(const char *lib_name, const char *symbol, bool is_pr
   PLT_HOOK_UNREGISTER_SYM(LIB, #SYM, SYM, IS_PREFIX)
 
 void hook_functions(void) {
+  resolve_fdsan_api();
   plti_init(&plti_ctx);
 
   plti_add_lib(&plti_ctx, "libandroid_runtime.so");
