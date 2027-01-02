@@ -14,4 +14,7 @@
 bool read_command_output(int read_fd, pid_t child_pid,
                          char *buffer, size_t capacity);
 
+bool exec_command(char *restrict buffer, size_t capacity,
+                  const char *restrict file, const char *const argv[]);
+
 #endif /* REZYGISK_COMMAND_EXEC_H */
