@@ -217,7 +217,7 @@ static void record_zygote_process(struct rezygiskd_status *status, pid_t pid) {
   status->zygote_injected = false;
   status->zygote_pidfd = sys_pidfd_open(pid);
   if (status->zygote_pidfd == -1) {
-    PLOGW("pidfd_open zygote %d; idle detach unavailable for this zygote", pid);
+    LOGW("pidfd_open zygote %d failed: %s; idle detach unavailable for this zygote", pid, strerror(errno));
   }
 }
 
@@ -398,13 +398,13 @@ static bool setup_idle_detach(void) {
     return false;
   }
   if (errno != ENOENT) {
-    PLOGW("Cannot check idle detach marker; keeping init attached");
+    LOGW("Cannot check idle detach marker (%s); keeping init attached", strerror(errno));
     return false;
   }
 
   int probe = sys_pidfd_open(getpid());
   if (probe < 0) {
-    PLOGW("pidfd_open unsupported (%s); idle detach disabled", strerror(errno));
+    LOGW("pidfd_open unsupported (%s); idle detach disabled", strerror(errno));
     return false;
   }
   close(probe);
@@ -546,27 +546,20 @@ void rezygiskd_listener_callback() {
           LOGI("Start tracing init");
           detach_to_idle = false;
           disarm_quiescence_timer();
-          close_zygote_pidfds();
 
+          /* Keep the captured pidfd: the already-injected zygote may still live. */
           if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
             PLOGE("PTRACE_SEIZE init on start");
             update_status("Unable to trace init");
             break;
           }
-          if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
-            int saved_errno = errno;
-            PLOGE("PTRACE_INTERRUPT init on start");
-            if (ptrace(PTRACE_DETACH, 1, 0, SIGCONT) == -1 && errno != ESRCH)
-              PLOGE("PTRACE_DETACH init after failed start interrupt");
-            errno = saved_errno;
-            update_status("Unable to interrupt init");
-            break;
-          }
+          unregister_zygote_pidfds();
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_START);
         }
 
         monitor_stop_reason = NULL;
         update_status(NULL);
+        arm_quiescence_timer();
         break;
       }
       case STOP: {
@@ -584,7 +577,7 @@ void rezygiskd_listener_callback() {
           LOGI("Stop tracing requested while idle");
           detach_to_idle = false;
           disarm_quiescence_timer();
-          close_zygote_pidfds();
+          unregister_zygote_pidfds();
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOP);
           monitor_stop_reason = "user requested";
           update_status(NULL);
