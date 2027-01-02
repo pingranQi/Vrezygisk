@@ -2,8 +2,41 @@
 #include "command_exec.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+bool exec_command(char *restrict buffer, size_t capacity,
+                  const char *restrict file, const char *const argv[]) {
+  if (buffer == NULL || capacity == 0 || file == NULL || argv == NULL) {
+    errno = EINVAL;
+    return false;
+  }
+  buffer[0] = '\0';
+
+  int pipe_fds[2];
+  if (pipe2(pipe_fds, O_CLOEXEC) == -1) return false;
+
+  pid_t child_pid = fork();
+  if (child_pid == -1) {
+    int saved_errno = errno;
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    errno = saved_errno;
+    return false;
+  }
+
+  if (child_pid == 0) {
+    if (dup2(pipe_fds[1], STDOUT_FILENO) == -1) _exit(127);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    execv(file, (char *const *)argv);
+    _exit(127);
+  }
+
+  close(pipe_fds[1]);
+  return read_command_output(pipe_fds[0], child_pid, buffer, capacity);
+}
 
 bool read_command_output(int read_fd, pid_t child_pid,
                          char *buffer, size_t capacity) {
