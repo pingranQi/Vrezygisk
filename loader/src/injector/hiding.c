@@ -22,6 +22,7 @@
 #include "hiding.h"
 #include "logging.h"
 #include "socket_utils.h"
+#include "../common/memory_range.h"
 
 /*
  * Design references: VexZygisk hiding.c, NyaZygisk clean.cpp, and
@@ -79,6 +80,140 @@ static off_t hide_memfd_end = 0;
 static bool hide_memfd_refused = false;
 static bool hide_memfd_sealed = false;
 static bool module_maps_were_hidden = false;
+static size_t hide_page_size = 0;
+
+/* Cache and validate the runtime kernel page size once per process. */
+static bool initialize_page_size(void) {
+  if (hide_page_size != 0) return true;
+
+  long value = sysconf(_SC_PAGESIZE);
+  if (value <= 0 || (uintmax_t)value > (uintmax_t)SIZE_MAX ||
+      (uintmax_t)value > (uintmax_t)UINTPTR_MAX)
+    return false;
+
+  size_t page_size = (size_t)value;
+  if (page_size == 0 || (page_size & (page_size - 1)) != 0)
+    return false;
+
+  hide_page_size = page_size;
+  return true;
+}
+
+/* A VMA must be a non-empty, overflow-safe, exact page-granular range. */
+static bool mapping_range_valid(uintptr_t start, size_t length) {
+  uintptr_t page_start = 0;
+  size_t page_length = 0;
+
+  if (hide_page_size == 0 || !memory_range_valid(start, length) ||
+      !memory_range_page_span(start, length, hide_page_size,
+                              &page_start, &page_length))
+    return false;
+
+  return page_start == start && page_length == length;
+}
+
+/* mmap/mprotect/mremap ranges used here must be page-sized. */
+static bool allocation_length_valid(size_t length) {
+  return hide_page_size != 0 && memory_range_valid(0, length) &&
+         (length & (hide_page_size - 1)) == 0;
+}
+
+/* Validate memfd [offset, offset + length) and return the checked end. */
+static bool file_range_valid(off_t offset, size_t length, off_t *end) {
+  if (end == NULL || offset < 0 || !allocation_length_valid(length))
+    return false;
+
+  const uintmax_t start_value = (uintmax_t)offset;
+  const uintmax_t length_value = (uintmax_t)length;
+  const uintmax_t max_value = (uintmax_t)INT64_MAX;
+
+  if ((start_value & (uintmax_t)(hide_page_size - 1)) != 0 ||
+      start_value > max_value || length_value > max_value - start_value)
+    return false;
+
+  const uintmax_t end_value = start_value + length_value;
+  off_t converted_end = (off_t)end_value;
+  if (converted_end < 0 || (uintmax_t)converted_end != end_value)
+    return false;
+
+  *end = converted_end;
+  return true;
+}
+
+static int checked_ftruncate(int fd, off_t length) {
+  if (hide_page_size == 0 || length < 0 ||
+      (uintmax_t)length > (uintmax_t)INT64_MAX ||
+      ((uintmax_t)length & (uintmax_t)(hide_page_size - 1)) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  return ftruncate(fd, length);
+}
+
+static void *checked_mmap_anon(size_t length, int prot, int flags) {
+  if (!allocation_length_valid(length)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+
+  void *address = mmap(NULL, length, prot, flags, -1, 0);
+  if (address != MAP_FAILED &&
+      !mapping_range_valid((uintptr_t)address, length)) {
+    if (memory_range_valid((uintptr_t)address, length))
+      (void)munmap(address, length);
+    errno = EOVERFLOW;
+    return MAP_FAILED;
+  }
+  return address;
+}
+
+static void *checked_mmap_file(size_t length, int prot, int flags,
+                               int fd, off_t offset) {
+  off_t checked_end = 0;
+  if (!file_range_valid(offset, length, &checked_end)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  (void)checked_end;
+
+  void *address = mmap(NULL, length, prot, flags, fd, offset);
+  if (address != MAP_FAILED &&
+      !mapping_range_valid((uintptr_t)address, length)) {
+    if (memory_range_valid((uintptr_t)address, length))
+      (void)munmap(address, length);
+    errno = EOVERFLOW;
+    return MAP_FAILED;
+  }
+  return address;
+}
+
+static int checked_mprotect(void *address, size_t length, int prot) {
+  if (!mapping_range_valid((uintptr_t)address, length)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return mprotect(address, length, prot);
+}
+
+static void *checked_mremap(void *old_address, size_t old_size,
+                            size_t new_size, int flags, void *new_address) {
+  if (!mapping_range_valid((uintptr_t)old_address, old_size) ||
+      !allocation_length_valid(new_size) ||
+      ((flags & MREMAP_FIXED) != 0 &&
+       !mapping_range_valid((uintptr_t)new_address, new_size))) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  return mremap(old_address, old_size, new_size, flags, new_address);
+}
+
+static int checked_munmap(void *address, size_t length) {
+  if (!mapping_range_valid((uintptr_t)address, length)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return munmap(address, length);
+}
 
 static bool map_is_a_trace(dev_t dev, ino_t inode, bool is_private,
                            const char *path, const struct hide_state *state) {
@@ -112,7 +247,24 @@ static bool collect_map_line(char *line, struct hide_state *state) {
   if (sscanf(line, "%" PRIxPTR "-%" PRIxPTR " %4s %" PRIxPTR " %x:%x %lu %n",
              &start, &end, perms, &offset, &dev_major, &dev_minor,
              &map_inode, &path_offset) != 7)
-    return true;
+    return false;
+
+  if ((perms[0] != 'r' && perms[0] != '-') ||
+      (perms[1] != 'w' && perms[1] != '-') ||
+      (perms[2] != 'x' && perms[2] != '-') ||
+      (perms[3] != 'p' && perms[3] != 's') ||
+      path_offset < 0 || (size_t)path_offset > strlen(line) ||
+      end <= start) {
+    LOGE("anonymous memory: reject malformed maps entry");
+    return false;
+  }
+
+  const uintmax_t range_value = (uintmax_t)end - (uintmax_t)start;
+  if (range_value > (uintmax_t)SIZE_MAX ||
+      !mapping_range_valid(start, (size_t)range_value)) {
+    LOGE("anonymous memory: reject invalid or unaligned maps range");
+    return false;
+  }
 
   while (line[path_offset] != '\0' && isspace((unsigned char)line[path_offset]))
     path_offset++;
@@ -122,7 +274,7 @@ static bool collect_map_line(char *line, struct hide_state *state) {
   ino_t inode = (ino_t)map_inode;
   bool is_private = perms[3] == 'p';
 
-  if (end <= start || !map_is_a_trace(dev, inode, is_private, path, state))
+  if (!map_is_a_trace(dev, inode, is_private, path, state))
     return true;
 
   if (state->count == state->capacity) {
@@ -144,7 +296,7 @@ static bool collect_map_line(char *line, struct hide_state *state) {
 
   struct hide_target *target = &state->targets[state->count];
   target->start = (void *)start;
-  target->size = (size_t)(end - start);
+  target->size = (size_t)range_value;
   target->perms = 0;
   if (perms[0] == 'r') target->perms |= PROT_READ;
   if (perms[1] == 'w') target->perms |= PROT_WRITE;
@@ -298,17 +450,18 @@ static int get_hide_memfd(void) {
     return -1;
   }
 
-  long page_value = sysconf(_SC_PAGESIZE);
-  size_t page_size = page_value > 0 ? (size_t)page_value : 4096;
-  bool usable = ftruncate(fd, (off_t)page_size) == 0;
+  off_t initial_end = 0;
+  bool usable = file_range_valid(0, hide_page_size, &initial_end) &&
+                checked_ftruncate(fd, initial_end) == 0;
   void *probe = MAP_FAILED;
 
   if (usable) {
-    probe = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    probe = checked_mmap_file(hide_page_size, PROT_READ | PROT_WRITE,
+                              MAP_SHARED, fd, 0);
     usable = probe != MAP_FAILED;
   }
-  if (usable) usable = mprotect(probe, page_size, PROT_EXEC) == 0;
-  if (probe != MAP_FAILED) munmap(probe, page_size);
+  if (usable) usable = checked_mprotect(probe, hide_page_size, PROT_EXEC) == 0;
+  if (probe != MAP_FAILED) (void)checked_checked_munmap(probe, hide_page_size);
 
   if (!usable) {
     PLOGE("anonymous memory: executable memfd is not permitted; using anonymous copies");
@@ -322,10 +475,15 @@ static int get_hide_memfd(void) {
 }
 
 static bool hide_one_map(const struct hide_target *target) {
-  if (target->size == 0) return false;
+  if (target == NULL ||
+      !mapping_range_valid((uintptr_t)target->start, target->size) ||
+      !allocation_length_valid(target->size)) {
+    LOGE("anonymous memory: reject invalid target range");
+    return false;
+  }
 
-  void *copy = mmap(NULL, target->size, PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void *copy = checked_mmap_anon(target->size, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS);
   if (copy == MAP_FAILED) {
     PLOGE("anonymous memory: allocate replacement for %s", target->path);
     return false;
@@ -334,7 +492,8 @@ static bool hide_one_map(const struct hide_target *target) {
   bool original_made_readable = false;
   bool copy_writable = true;
   if (target->made_readable) {
-    if (mprotect(target->start, target->size, target->perms | PROT_READ) == -1) {
+    if (checked_mprotect(target->start, target->size,
+                         target->perms | PROT_READ) == -1) {
       PLOGE("anonymous memory: make %s readable", target->path);
       goto cleanup;
     }
@@ -348,7 +507,7 @@ static bool hide_one_map(const struct hide_target *target) {
    * executable anonymous VMAs; only then retry executable ranges from a
    * memfd-backed JIT-cache mapping, following VexZygisk's compatibility path.
    */
-  if (mprotect(copy, target->size, target->perms) == -1) {
+  if (checked_mprotect(copy, target->size, target->perms) == -1) {
     if ((target->perms & PROT_EXEC) == 0) {
       PLOGE("anonymous memory: set replacement permissions for %s", target->path);
       goto cleanup;
@@ -362,19 +521,20 @@ static bool hide_one_map(const struct hide_target *target) {
     }
 
     off_t offset = hide_memfd_end;
-    if (offset < 0 ||
-        (uint64_t)target->size > (uint64_t)INT64_MAX - (uint64_t)offset) {
-      LOGE("anonymous memory: backing memfd offset overflow");
+    off_t file_end = 0;
+    if (!file_range_valid(offset, target->size, &file_end)) {
+      LOGE("anonymous memory: backing memfd range overflow or misalignment");
       goto cleanup;
     }
 
-    if (ftruncate(fd, offset + (off_t)target->size) == -1) {
+    if (checked_ftruncate(fd, file_end) == -1) {
       PLOGE("anonymous memory: grow backing memfd for %s", target->path);
       goto cleanup;
     }
 
-    void *file_copy = mmap(NULL, target->size, PROT_READ | PROT_WRITE,
-                           MAP_SHARED, fd, offset);
+    void *file_copy = checked_mmap_file(target->size,
+                                         PROT_READ | PROT_WRITE,
+                                         MAP_SHARED, fd, offset);
     if (file_copy == MAP_FAILED) {
       PLOGE("anonymous memory: map executable memfd copy for %s", target->path);
       (void)ftruncate(fd, offset);
@@ -382,39 +542,36 @@ static bool hide_one_map(const struct hide_target *target) {
     }
 
     memcpy(file_copy, copy, target->size);
-    if (mprotect(file_copy, target->size, target->perms) == -1) {
+    if (checked_mprotect(file_copy, target->size, target->perms) == -1) {
       PLOGE("anonymous memory: set memfd permissions for %s", target->path);
-      memset(file_copy, 0, target->size);
-      munmap(file_copy, target->size);
-      (void)ftruncate(fd, offset);
+      (void)checked_munmap(file_copy, target->size);
+      (void)checked_ftruncate(fd, offset);
       goto cleanup;
     }
 
     __builtin___clear_cache((char *)file_copy, (char *)file_copy + target->size);
 
-    if (mremap(file_copy, target->size, target->size,
-               MREMAP_MAYMOVE | MREMAP_FIXED, target->start) == MAP_FAILED) {
+    if (checked_mremap(file_copy, target->size, target->size,
+                       MREMAP_MAYMOVE | MREMAP_FIXED, target->start) == MAP_FAILED) {
       PLOGE("anonymous memory: replace executable mapping for %s", target->path);
-      munmap(file_copy, target->size);
-      (void)ftruncate(fd, offset);
+      (void)checked_munmap(file_copy, target->size);
+      (void)checked_ftruncate(fd, offset);
       goto cleanup;
     }
 
-    hide_memfd_end = offset + (off_t)target->size;
-    munmap(copy, target->size);
+    hide_memfd_end = file_end;
+    (void)checked_munmap(copy, target->size);
     __builtin___clear_cache((char *)target->start,
                             (char *)target->start + target->size);
     LOGD("anonymous memory: hid executable mapping %s with memfd fallback", target->path);
     return true;
   }
 
-  copy_writable = (target->perms & PROT_WRITE) != 0;
-
   if (target->perms & PROT_EXEC)
     __builtin___clear_cache((char *)copy, (char *)copy + target->size);
 
-  if (mremap(copy, target->size, target->size,
-             MREMAP_MAYMOVE | MREMAP_FIXED, target->start) == MAP_FAILED) {
+  if (checked_mremap(copy, target->size, target->size,
+                     MREMAP_MAYMOVE | MREMAP_FIXED, target->start) == MAP_FAILED) {
     PLOGE("anonymous memory: replace mapping for %s", target->path);
     goto cleanup;
   }
@@ -428,10 +585,13 @@ static bool hide_one_map(const struct hide_target *target) {
   return true;
 
 cleanup:
-  if (copy_writable) memset(copy, 0, target->size);
-  munmap(copy, target->size);
+  if (mapping_range_valid((uintptr_t)copy, target->size)) {
+    if (checked_mprotect(copy, target->size, PROT_READ | PROT_WRITE) == 0)
+      memset(copy, 0, target->size);
+    (void)checked_munmap(copy, target->size);
+  }
   if (original_made_readable &&
-      mprotect(target->start, target->size, target->perms) == -1)
+      checked_mprotect(target->start, target->size, target->perms) == -1)
     PLOGE("anonymous memory: restore permissions for %s", target->path);
   return false;
 }
@@ -442,6 +602,11 @@ bool module_maps_hidden(void) {
 
 bool hide_module_maps(dev_t self_dev, ino_t self_ino) {
   if (module_maps_were_hidden) return true;
+
+  if (!initialize_page_size()) {
+    LOGE("anonymous memory: unsupported kernel page size");
+    return false;
+  }
 
   struct stat data_stat;
   dev_t data_dev = self_dev;
