@@ -22,14 +22,24 @@ ifeq ($(BUILD_TYPE),release)
 		-fdata-sections -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
 	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--strip-all -Wl,--gc-sections \
 		-Wl,--as-needed -Wl,--icf=all -Wl,--exclude-libs,ALL -flto
-	POST_STRIP = $(STRIP) --remove-section=.comment
+	POST_STRIP = $(STRIP) --remove-section=.comment --remove-section=.ARM.attributes --remove-section=.riscv.attributes
 else
 	TYPE_CFLAGS = -g -O0 -DDEBUG
 	TYPE_LDFLAGS =
 	POST_STRIP = true
 endif
 
+# Full BTI/PAC for ARM64 daemon (no vendored PLT/CSO archives linked here),
+# and inline LL/SC atomics to drop compiler-rt's outline-atomic init constructor.
+# Debug builds keep unwind tables for tombstones; release strips them via -fno-unwind-tables.
+ifeq ($(ARCH),arm64-v8a)
+	ARCH_CFLAGS = -mbranch-protection=standard -mno-outline-atomics
+else
+	ARCH_CFLAGS =
+endif
+
 ZYGISKD_CFLAGS = -D_GNU_SOURCE -std=c99 -Wpedantic -Wall -Wextra -Werror \
+			 $(ARCH_CFLAGS) \
 			 -Wformat -Wuninitialized -Wshadow -Wno-zero-length-array \
 			 -Wno-fixed-enum-extension -Wno-unknown-warning-option \
 			 -Wno-c23-extensions -Wconversion \
