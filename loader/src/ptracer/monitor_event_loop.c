@@ -13,6 +13,28 @@ static void close_if_open(int *fd) {
   }
 }
 
+static bool source_token_in_use(const struct monitor_event_loop *loop,
+                                uint64_t token) {
+  for (size_t i = 0; i < loop->source_count; ++i) {
+    if (loop->sources[i].token == token) return true;
+  }
+  return false;
+}
+
+static uint64_t allocate_source_token(struct monitor_event_loop *loop) {
+  /* Token zero is reserved for the eventfd wake source. */
+  for (size_t attempt = 0;
+       attempt < MONITOR_EVENT_LOOP_MAX_SOURCES + 1;
+       ++attempt) {
+    uint64_t token = loop->next_token++;
+    if (token == 0) continue;
+    if (!source_token_in_use(loop, token)) return token;
+  }
+
+  errno = EOVERFLOW;
+  return 0;
+}
+
 int monitor_event_loop_init(struct monitor_event_loop *loop) {
   if (loop == NULL) {
     errno = EINVAL;
@@ -22,6 +44,7 @@ int monitor_event_loop_init(struct monitor_event_loop *loop) {
   memset(loop, 0, sizeof(*loop));
   loop->epoll_fd = -1;
   loop->wake_fd = -1;
+  loop->next_token = 1;
   atomic_init(&loop->running, false);
 
   loop->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
@@ -37,7 +60,7 @@ int monitor_event_loop_init(struct monitor_event_loop *loop) {
 
   struct epoll_event wake_event = {
     .events = EPOLLIN,
-    .data.fd = loop->wake_fd
+    .data.u64 = 0
   };
   if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, loop->wake_fd,
                 &wake_event) == -1) {
@@ -79,9 +102,12 @@ int monitor_event_loop_register(struct monitor_event_loop *loop,
     return -1;
   }
 
+  uint64_t token = allocate_source_token(loop);
+  if (token == 0) return -1;
+
   struct epoll_event event = {
     .events = events,
-    .data.fd = fd
+    .data.u64 = token
   };
   if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, fd, &event) == -1) {
     return -1;
@@ -89,8 +115,49 @@ int monitor_event_loop_register(struct monitor_event_loop *loop,
 
   loop->sources[loop->source_count++] = (struct monitor_event_source) {
     .fd = fd,
+    .token = token,
     .callback = callback
   };
+  return 0;
+}
+
+int monitor_event_loop_unregister(struct monitor_event_loop *loop, int fd) {
+  if (loop == NULL || loop->epoll_fd < 0 || fd < 0 ||
+      fd == loop->wake_fd) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  size_t index = loop->source_count;
+  for (size_t i = 0; i < loop->source_count; ++i) {
+    if (loop->sources[i].fd == fd) {
+      index = i;
+      break;
+    }
+  }
+
+  if (index == loop->source_count) {
+    errno = ENOENT;
+    return -1;
+  }
+
+  /*
+   * Closing the final descriptor for an epoll source removes it implicitly.
+   * ENOENT/EBADF therefore mean there is no kernel registration left to delete.
+   * Callers should still unregister before close to avoid descriptor reuse.
+   */
+  if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, fd, NULL) == -1 &&
+      errno != ENOENT && errno != EBADF) {
+    return -1;
+  }
+
+  if (index + 1 < loop->source_count) {
+    memmove(&loop->sources[index], &loop->sources[index + 1],
+            (loop->source_count - index - 1) * sizeof(loop->sources[0]));
+  }
+  --loop->source_count;
+  memset(&loop->sources[loop->source_count], 0,
+         sizeof(loop->sources[loop->source_count]));
   return 0;
 }
 
@@ -109,9 +176,9 @@ void monitor_event_loop_stop(struct monitor_event_loop *loop) {
 }
 
 static monitor_event_callback_t find_callback(
-    const struct monitor_event_loop *loop, int fd) {
+    const struct monitor_event_loop *loop, uint64_t token) {
   for (size_t i = 0; i < loop->source_count; ++i) {
-    if (loop->sources[i].fd == fd) return loop->sources[i].callback;
+    if (loop->sources[i].token == token) return loop->sources[i].callback;
   }
   return NULL;
 }
@@ -132,8 +199,8 @@ int monitor_event_loop_run(struct monitor_event_loop *loop) {
     }
 
     for (int i = 0; i < count; ++i) {
-      const int fd = events[i].data.fd;
-      if (fd == loop->wake_fd) {
+      const uint64_t token = events[i].data.u64;
+      if (token == 0) {
         uint64_t value;
         ssize_t got;
         do {
@@ -143,14 +210,20 @@ int monitor_event_loop_run(struct monitor_event_loop *loop) {
         continue;
       }
 
+      /*
+       * Resolve by registration token, not fd. A source can be unregistered
+       * and its fd reused while events from this epoll_wait batch are pending.
+       * The old token then has no owner and is safely ignored.
+       */
+      monitor_event_callback_t callback = find_callback(loop, token);
+      if (callback == NULL) continue;
+
       if (events[i].events & (EPOLLERR | EPOLLHUP)) {
-        /* Fail closed instead of repeatedly dispatching a permanently bad fd. */
         errno = EIO;
         return -1;
       }
 
-      monitor_event_callback_t callback = find_callback(loop, fd);
-      if (callback != NULL) callback();
+      callback();
 
       if (!atomic_load_explicit(&loop->running, memory_order_acquire)) break;
     }
