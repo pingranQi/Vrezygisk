@@ -17,11 +17,16 @@ else
 endif
 
 ifeq ($(BUILD_TYPE),release)
-	TYPE_CFLAGS = -Os -fno-ident -flto -DNDEBUG -fvisibility=hidden -fdata-sections -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
-	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--strip-all -Wl,--gc-sections -flto
+	TYPE_CFLAGS = -Os -fno-ident -flto -DNDEBUG -fvisibility=hidden \
+		-fmerge-all-constants -fno-semantic-interposition \
+		-fdata-sections -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
+	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--strip-all -Wl,--gc-sections \
+		-Wl,--as-needed -Wl,--icf=all -Wl,--exclude-libs,ALL -flto
+	POST_STRIP = $(STRIP) --remove-section=.comment
 else
 	TYPE_CFLAGS = -g -O0 -DDEBUG
 	TYPE_LDFLAGS =
+	POST_STRIP = true
 endif
 
 ZYGISKD_CFLAGS = -D_GNU_SOURCE -std=c99 -Wpedantic -Wall -Wextra -Werror \
@@ -54,3 +59,4 @@ $(OBJ_DIR)/%.o: src/%.c
 $(BIN): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) $(TYPE_LDFLAGS) $(OBJS) -llog -o $@
+	$(POST_STRIP) $@
