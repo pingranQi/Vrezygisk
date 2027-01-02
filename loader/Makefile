@@ -22,6 +22,8 @@ else
 	LIBZYGISK_TYPE_LDFLAGS =
 endif
 
+# Emit PAC return-address sequences and BTI landing pads for loader-owned ARM64 objects.
+# Vendored PLT/CSO loader archives remain unchanged; do not force a misleading BTI ELF property.
 ifeq ($(ARCH),arm64-v8a)
 	BRANCH_PROTECTION_CFLAGS = -mbranch-protection=standard
 else
