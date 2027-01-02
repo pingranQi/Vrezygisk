@@ -381,7 +381,6 @@ ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
   return read_bytes;
 }
 
-/* INFO: Cannot use restrict here as execv does not have restrict */
 bool check_unix_socket(int fd, bool block) {
   struct pollfd pfd = {
     .fd = fd,
