@@ -461,7 +461,7 @@ static int get_hide_memfd(void) {
     usable = probe != MAP_FAILED;
   }
   if (usable) usable = checked_mprotect(probe, hide_page_size, PROT_EXEC) == 0;
-  if (probe != MAP_FAILED) (void)checked_checked_munmap(probe, hide_page_size);
+  if (probe != MAP_FAILED) (void)checked_munmap(probe, hide_page_size);
 
   if (!usable) {
     PLOGE("anonymous memory: executable memfd is not permitted; using anonymous copies");
@@ -490,7 +490,6 @@ static bool hide_one_map(const struct hide_target *target) {
   }
 
   bool original_made_readable = false;
-  bool copy_writable = true;
   if (target->made_readable) {
     if (checked_mprotect(target->start, target->size,
                          target->perms | PROT_READ) == -1) {
@@ -537,7 +536,7 @@ static bool hide_one_map(const struct hide_target *target) {
                                          MAP_SHARED, fd, offset);
     if (file_copy == MAP_FAILED) {
       PLOGE("anonymous memory: map executable memfd copy for %s", target->path);
-      (void)ftruncate(fd, offset);
+      (void)checked_ftruncate(fd, offset);
       goto cleanup;
     }
 
