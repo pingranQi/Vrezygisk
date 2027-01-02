@@ -17,11 +17,16 @@ else
 endif
 
 ifeq ($(BUILD_TYPE),release)
-	TYPE_CFLAGS = -Os -fno-ident -flto -DNDEBUG -fvisibility=hidden -fdata-sections -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
-	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--strip-all -Wl,--gc-sections -flto
+	TYPE_CFLAGS = -Os -fno-ident -flto -DNDEBUG -fvisibility=hidden \
+		-fmerge-all-constants -fno-semantic-interposition \
+		-fdata-sections -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
+	TYPE_LDFLAGS = -Wl,--build-id=none -Wl,--strip-all -Wl,--gc-sections \
+		-Wl,--as-needed -Wl,--icf=all -Wl,--exclude-libs,ALL -flto
+	POST_STRIP = $(STRIP) --remove-section=.comment
 else
 	TYPE_CFLAGS = -g -O0 -DDEBUG
 	TYPE_LDFLAGS =
+	POST_STRIP = true
 endif
 
 ZYGISKD_CFLAGS = -D_GNU_SOURCE -std=c99 -Wpedantic -Wall -Wextra -Werror \
@@ -31,7 +36,7 @@ ZYGISKD_CFLAGS = -D_GNU_SOURCE -std=c99 -Wpedantic -Wall -Wextra -Werror \
 			 -DMIN_APATCH_VERSION=$(MIN_APATCH_VERSION) \
 			 -DMIN_KSU_VERSION=$(MIN_KSU_VERSION) \
 			 -DMIN_MAGISK_VERSION=$(MIN_MAGISK_VERSION) \
-			 $(ROOT_IMPL_CFLAGS) '-DZKSU_VERSION="$(ZKSU_VERSION)"'
+			 $(ROOT_IMPL_CFLAGS) '-DZKSU_VERSION=\\\"$(ZKSU_VERSION)\\\"'
 
 SRCS = $(ROOT_IMPL_SRCS) src/root_impl/common.c src/companion.c src/main.c src/utils.c src/command_exec.c src/zygiskd.c
 OBJS = $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(SRCS))
@@ -54,3 +59,4 @@ $(OBJ_DIR)/%.o: src/%.c
 $(BIN): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CC_ARCH) $(TYPE_LDFLAGS) $(OBJS) -llog -o $@
+	$(POST_STRIP) $@
