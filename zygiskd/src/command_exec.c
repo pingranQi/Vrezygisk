@@ -36,6 +36,9 @@ bool read_command_output(int read_fd, pid_t child_pid,
     break;
   }
 
+  /* Preserve exec_command's historical line-oriented output contract. */
+  while (used > 0 && (buffer[used - 1] == '\n' || buffer[used - 1] == '\r'))
+    --used;
   buffer[used] = '\0';
 
   int close_result = close(read_fd);
