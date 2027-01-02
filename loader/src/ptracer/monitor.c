@@ -1086,6 +1086,8 @@ void sigchld_listener_callback() {
           tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_STOPPED_EVENT);
 
           LOGI("Stopped tracing init");
+          /* Publish the completed STOPPING -> STOPPED transition, not only intent. */
+          update_status(NULL);
 
           continue;
         }
