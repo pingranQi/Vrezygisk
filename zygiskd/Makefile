@@ -36,7 +36,7 @@ ZYGISKD_CFLAGS = -D_GNU_SOURCE -std=c99 -Wpedantic -Wall -Wextra -Werror \
 			 -DMIN_APATCH_VERSION=$(MIN_APATCH_VERSION) \
 			 -DMIN_KSU_VERSION=$(MIN_KSU_VERSION) \
 			 -DMIN_MAGISK_VERSION=$(MIN_MAGISK_VERSION) \
-			 $(ROOT_IMPL_CFLAGS) '-DZKSU_VERSION=\\\"$(ZKSU_VERSION)\\\"'
+			 $(ROOT_IMPL_CFLAGS) '-DZKSU_VERSION=\"$(ZKSU_VERSION)\"'
 
 SRCS = $(ROOT_IMPL_SRCS) src/root_impl/common.c src/companion.c src/main.c src/utils.c src/command_exec.c src/zygiskd.c
 OBJS = $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(SRCS))
