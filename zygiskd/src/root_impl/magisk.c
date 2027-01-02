@@ -159,11 +159,7 @@ enum uid_manager_state magisk_uid_is_manager(uid_t uid) {
   if (strncmp(output, requester_prefix, sizeof(requester_prefix) - 1) == 0) {
     const char *requester = output + sizeof(requester_prefix) - 1;
     enum uid_manager_state result = manager_uid_matches_package(uid, requester);
-    if (result != UID_MANAGER_UNKNOWN) {
-      LOGD("Magisk requester package %s resolved to manager state %d",
-           requester, result);
-      return result;
-    }
+    if (result != UID_MANAGER_UNKNOWN) return result;
   }
 
   /* Fallback for Magisk forks whose requester row is absent or stale. */
