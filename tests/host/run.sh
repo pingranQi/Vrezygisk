@@ -29,6 +29,18 @@ build_and_run() {
   "$ROOT_DIR/tests/host/test_socket_utils.c" -o "$TMP_DIR/test_socket_utils"
 "$TMP_DIR/test_socket_utils"
 
+
+# P0: command output is fully drained, bounded, and gated by child exit status.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
+  "$ROOT_DIR/zygiskd/src/command_exec.c" \
+  "$ROOT_DIR/tests/host/test_command_exec.c" -o "$TMP_DIR/test_command_exec"
+"$TMP_DIR/test_command_exec"
+
+# P0: Magisk DenyList SQL process names are quoted as SQLite string literals.
+"$CC_BIN" $CFLAGS -I"$ROOT_DIR/zygiskd/src" \
+  "$ROOT_DIR/tests/host/test_magisk_query.c" -o "$TMP_DIR/test_magisk_query"
+"$TMP_DIR/test_magisk_query"
+
 # P1: monitor state machine and epoll/eventfd lifecycle regression tests.
 "$CC_BIN" $CFLAGS "$ROOT_DIR/tests/host/test_monitor_state.c" -o "$TMP_DIR/test_monitor_state"
 "$TMP_DIR/test_monitor_state"
