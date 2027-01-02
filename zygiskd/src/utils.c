@@ -21,6 +21,7 @@
 #include "root_impl/kernelsu.h"
 
 #include "utils.h"
+#include "command_exec.h"
 #include "mountinfo_parser.h"
 
 bool switch_mount_namespace(pid_t pid) {
@@ -381,63 +382,6 @@ ssize_t read_string(int fd, char *restrict buf, size_t buf_size) {
 }
 
 /* INFO: Cannot use restrict here as execv does not have restrict */
-bool exec_command(char *restrict buf, size_t len, const char *restrict file, const char *const argv[]) {
-  int link[2];
-  pid_t pid;
-
-  if (pipe(link) == -1) {
-    LOGE("pipe: %s", strerror(errno));
-
-    return false;
-  }
-
-  if ((pid = fork()) == -1) {
-    LOGE("fork: %s", strerror(errno));
-
-    close(link[0]);
-    close(link[1]);
-
-    return false;
-  }
-
-  if (pid == 0) {
-    dup2(link[1], STDOUT_FILENO);
-    close(link[0]);
-    close(link[1]);
-
-    /* NOTE: Sonarlint complains about a const qualifier drop here (c:S859),
-               but this cast is deliberate and unavoidable.
-    */
-    execv(file, (char *const *)argv);
-
-    LOGE("execv failed: %s", strerror(errno));
-    _exit(1);
-  } else {
-    close(link[1]);
-
-    if (len > 0) {
-      ssize_t nbytes;
-      do {
-        nbytes = read(link[0], buf, len - 1);
-      } while (nbytes == -1 && errno == EINTR);
-      if (nbytes > 0) {
-        while (nbytes > 0 && (buf[nbytes - 1] == '\n' || buf[nbytes - 1] == '\r'))
-          nbytes--;
-        buf[nbytes] = '\0';
-      } else {
-        buf[0] = '\0';
-      }
-    }
-
-    int status = 0;
-    while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
-
-    close(link[0]);
-  }
-
-  return true;
-}
-
 bool check_unix_socket(int fd, bool block) {
   struct pollfd pfd = {
     .fd = fd,
