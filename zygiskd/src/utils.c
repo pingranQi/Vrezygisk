@@ -650,7 +650,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
   if (mns_state == Mounted && mounted_namespace_fd != -1) return mounted_namespace_fd;
 
   int sockets[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == -1) {
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == -1) {
     LOGE("socketpair: %s", strerror(errno));
     return -1;
   }
