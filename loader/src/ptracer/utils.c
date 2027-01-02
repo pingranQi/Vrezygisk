@@ -20,6 +20,7 @@
 #include "elf_util.h"
 
 #include "utils.h"
+#include "waitpid_retry.h"
 
 ssize_t write_proc(int pid, uintptr_t remote_addr, const void *buf, size_t len) {
   LOGV("write to remote addr %" PRIxPTR " size %zu", remote_addr, len);
@@ -353,8 +354,12 @@ int fork_dont_care() {
     if (pid < 0) PLOGE("fork 2");
     else if (pid > 0) exit(0);
   } else {
-    int status;
-    waitpid(pid, &status, __WALL);
+    int status = 0;
+    pid_t waited = waitpid_retry(pid, &status, __WALL);
+    if (waited != pid) {
+      if (waited == -1) PLOGE("waitpid fork child %d", pid);
+      else LOGE("waitpid returned %d for fork child %d", waited, pid);
+    }
   }
 
   return pid;
