@@ -338,15 +338,13 @@ static void zygote_death_callback(void) {
   }
 
   if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
-    int saved_errno = errno;
+    /*
+     * PTRACE_SEIZE already installed TRACEFORK. If INTERRUPT itself fails,
+     * keep the attachment and continue tracing rather than claim STOPPED or
+     * attempt PTRACE_DETACH on a running tracee (which is not a valid detach).
+     */
     PLOGE("PTRACE_INTERRUPT init after zygote exit");
-    if (ptrace(PTRACE_DETACH, 1, 0, SIGCONT) == -1 && errno != ESRCH)
-      PLOGE("PTRACE_DETACH init after failed re-attach interrupt");
-    errno = saved_errno;
-    tracing_state = STOPPED;
-    monitor_stop_reason = "failed to interrupt init after re-attach";
-    update_status(NULL);
-    return;
+    LOGW("Keeping init attached; fork tracing remains active");
   }
 
   tracing_state = monitor_state_transition(tracing_state, MONITOR_STATE_IDLE_RECOVER);
