@@ -102,11 +102,29 @@ static void test_rejects_nonzero_child_exit(void) {
   assert(strcmp(output, "xxx") == 0);
 }
 
+static void test_exec_command_captures_output_and_checks_exit(void) {
+  char output[64];
+  const char *const success_argv[] = {
+    "sh", "-c", "printf 'command-output\\r\\n'; exit 0", NULL
+  };
+  assert(exec_command(output, sizeof(output), "/bin/sh", success_argv));
+  assert(strcmp(output, "command-output") == 0);
+
+  const char *const failure_argv[] = {
+    "sh", "-c", "printf 'partial-output'; exit 9", NULL
+  };
+  errno = 0;
+  assert(!exec_command(output, sizeof(output), "/bin/sh", failure_argv));
+  assert(errno == EIO);
+  assert(strcmp(output, "partial-output") == 0);
+}
+
 int main(void) {
   test_drains_large_output_and_bounds_buffer();
   test_accepts_empty_output();
   test_trims_trailing_line_endings();
   test_rejects_nonzero_child_exit();
+  test_exec_command_captures_output_and_checks_exit();
   puts("test_command_exec: all tests passed");
   return 0;
 }
