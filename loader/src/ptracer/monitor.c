@@ -256,6 +256,8 @@ static void arm_quiescence_timer(void) {
     PLOGE("arm quiescence timer");
 }
 
+static void zygote_death_callback(void);
+
 static void close_quiescence_timer(void) {
   if (quiescence_timer_fd < 0) return;
   disarm_quiescence_timer();
